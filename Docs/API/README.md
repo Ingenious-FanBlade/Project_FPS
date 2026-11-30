@@ -5,10 +5,10 @@
 | 模块 | 文档 | 当前状态 |
 | --- | --- | --- |
 | 基础战斗 HUD（F09-01） | [BattleHUD.md](BattleHUD.md) | 已实现原生布局、Lua 显示流程、本地预览，并在正式 Battle 路径接入 F05 权威弹匣、备用弹药和换弹进度；权威生命仍待 F06。模板 `MaxHP=500` 与设计生命值 100 冲突，待 F06 负责人处理 |
-| 比赛状态（F08-01） | [MatchState.md](MatchState.md) | M1 最小实现：比赛阶段枚举、RoundId、阶段截止时间、阶段 RepNotify 与阶段许可查询。比分、胜负、结算、重置、分队、匹配均为 M2／M3 预留，未实现 |
+| 比赛状态（F08-01） | [MatchState.md](MatchState.md) | M1 已实现比赛阶段枚举、RoundId、阶段截止时间、阶段 RepNotify、阶段许可查询及 Battle 角色蓝图启动配置。比分、胜负、结算、重置、分队、匹配均为 M2／M3 预留，未实现 |
 | 玩家公共状态（F08-01） | [PlayerState.md](PlayerState.md) | M1 复制字段：队伍、击杀、死亡。`SetTeam` 已提供；分队流程与击杀／死亡写入属 M2，未实现 |
 | 武器与弹药（F05-01 / F05-03 / F05-04 / F05-05） | [WeaponSystem.md](WeaponSystem.md) | F05-01：数据资产、角色复制、出生装备与权威弹药组件。F05-03：`Server_Fire` 校验链与权威扣弹。F05-04：服务器射线与命中解析，伤害提交待 F06。F05-05：`Server_Reload` 校验链、计时、弹药转移与中断。F05-02 表现层未实现 |
-| 角色移动与行为限制（F04-04） | [CharacterMovement.md](CharacterMovement.md) | 已实现冲刺复制状态、服务器权威速度、阶段移动门控与冲刺／开火互斥。移动预测与平滑（F04-02）、死亡限制（F06）、结算阶段（M2）未实现 |
+| 角色移动与行为限制（F04-04） | [CharacterMovement.md](CharacterMovement.md) | 已实现冲刺复制状态、服务器权威速度、阶段移动门控与冲刺／开火互斥。记录 Battle 角色蓝图的输入、网格和第一人称摄像机配置。移动预测与平滑（F04-02）、死亡限制（F06）、结算阶段（M2）未实现 |
 
 ## 说明
 

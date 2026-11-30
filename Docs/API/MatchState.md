@@ -131,6 +131,7 @@ M1 不实现 `Ended`／`Aborted`／`Resetting` 的任何转换。
 
 ```ini
 [/Script/Project_FPS.BattleGameMode]
+FallbackPawnClass=/Game/Battle/BP_BattleCharacter.BP_BattleCharacter_C
 bAllowDirectConnectAutoStart=True
 DirectConnectExpectedPlayers=2
 StartCountdownSeconds=5.000000
@@ -138,21 +139,23 @@ StartCountdownSeconds=5.000000
 
 | 配置 | 类型 | 默认值 | 含义 |
 | --- | --- | --- | --- |
+| `FallbackPawnClass` | `TSoftClassPtr<ABattleCharacter>` | `BP_BattleCharacter_C`（项目配置） | GameMode 的 `DefaultPawnClass` 为空时，服务器在 `InitGame` 同步加载此类。配置为空或加载失败时记录错误，默认 Pawn 无法生成 |
 | `bAllowDirectConnectAutoStart` | `bool` | `True` | M1 直连联调时自动推进到倒计时；M3 由匹配名单替代 |
 | `DirectConnectExpectedPlayers` | `int32` | `2` | 直连模式下视为已达成的名单人数；联调基线为 2 人 |
 | `StartCountdownSeconds` | `float` | `5.0` | 开局倒计时，与[玩法设计对局规则](../Design/01-gameplay.md#2-对局规则)的 5 秒基线一致 |
 
 ## 7. 激活方式
 
-`ABattleGameMode` 不设 `abstract`，通过 PIE／命令行的 URL 参数直接指定，**不修改** `DefaultEngine.ini` 的全局 GameMode：
+`/Game/FirstPerson/Lvl_FirstPerson` 的 World Settings 已将 GameMode Override 设为 `BP_BattleGameMode`。该蓝图继承 `ABattleGameMode`，并将 Default Pawn Class 设为 `BP_BattleCharacter`。打开地图直接运行 PIE 即可使用这组配置。
+
+其他地图可在 World Settings 指定 `BP_BattleGameMode`。需要用 URL 显式选择时，给地图名附加以下参数。
 
 ```text
-?game=/Script/Project_FPS.BattleGameMode
+?game=/Game/Battle/BP_BattleGameMode.BP_BattleGameMode_C
 ```
 
-- 编辑器：Play 设置中的 Additional Server Game Options 或地图 URL。
-- 独立进程：`UnrealEditor.exe <项目> <地图>?game=/Script/Project_FPS.BattleGameMode -game`。
-- 游戏内类：`ABattleCharacter`、`ABattlePlayerController`、`ABattleGameState`、`ABattlePlayerState` 由 GameMode 构造函数绑定，无需蓝图资产。
+- 旧 URL `?game=/Script/Project_FPS.BattleGameMode` 仍可使用，此时 Pawn 类由 `FallbackPawnClass` 提供。已有 GameMode 蓝图配置的 `DefaultPawnClass` 优先。更换角色时可在 `BP_BattleGameMode` 的 Class Defaults 修改 Default Pawn Class，并同步更新旧入口使用的配置。
+- 服务器通过 UE 的玩家出生流程生成 Pawn 并交给 `ABattlePlayerController` 控制。`BP_BattleCharacter` 继承 `ABattleCharacter`，为第一人称网格、镜头和出生装备提供资产配置；客户端按常规角色复制获得 Pawn。GameState、PlayerState 和 PlayerController 仍由原生 Battle 类提供。参见[角色移动](CharacterMovement.md)及[武器系统](WeaponSystem.md)。
 
 ## 8. 生命周期与清理
 
@@ -183,3 +186,4 @@ StartCountdownSeconds=5.000000
 | --- | --- | --- | --- |
 | 2026-11-12 | 新建 F08-01 M1 比赛状态：阶段枚举、RoundId、复制属性与 RepNotify、阶段许可查询、M1 直连联调配置 | 新增 4 个 Battle 类与上述接口；无客户端请求型 RPC | C++ 编译与仓库文本检查待执行；联机复制待验证 |
 | 2026-11-15 | S3 F05-01 完成前置项 1：`ABattleCharacter` 已开启 `bReplicates`，并新增武器组件与出生装备 | 本模块契约不变；`ABattleCharacter` 复制能力变化见 [武器系统](WeaponSystem.md) | C++ 编译与仓库文本检查待执行 |
+| 2026-11-29 | Battle 原生联调入口改为加载角色蓝图 | 新增 `FallbackPawnClass` 配置。已有蓝图 Pawn 默认值优先，旧 URL 仍有效；比赛状态 API 与复制字段保持原有契约 | UE 5.8.3 Editor 编译通过；默认地图、显式蓝图和原生 URL 均在独立进程验证了 Pawn 生成与控制器持有 |

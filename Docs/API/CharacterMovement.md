@@ -106,14 +106,16 @@
 - M1 取舍：**拒绝**而非自动取消冲刺；玩家须先松开冲刺键再开火。
 - 设计原文为「按下射击时结束冲刺」，本实现与其存在差异，见第 7 节。
 
-## 6. 输入
+## 6. 输入与第一人称组件
 
 | 动作 | 资产 | 绑定 |
 | --- | --- | --- |
 | `SprintAction` | 复用 `Content/Variant_Horror/Input/IA_Sprint` | `Started` → `Input_StartSprint`；`Completed` → `Input_StopSprint` |
 
-- 资产在 `SetupPlayerInputComponent` 中按路径加载（方案②无蓝图可配置），加载失败打 `Warning` 且不绑定。
+- `SetupPlayerInputComponent` 优先使用角色蓝图配置的输入动作。`SprintAction` 留空时按上表路径加载，加载失败记录 `Warning` 并跳过绑定。角色蓝图的选用见[比赛状态](MatchState.md#7-激活方式)。
 - 绑定方式与既有移动／跳跃输入一致。
+- `Content/Battle/BP_BattleCharacter.uasset` 的 `First Person Mesh` 使用运行时 `USkeletalMeshComponent`，设为 `SKM_Manny_Simple` 和 `ABP_FP_Copy`。继承的 `First Person Camera` 挂在该网格的 `head` 骨骼上，并使用控制器旋转。
+- 第三人称 `CharacterMesh0` 使用 `ABP_Unarmed`，相对位置 `(-20, 0, -96)` cm、偏航 `-90°`，与现有第一人称模板的角色骨架对齐。第一人称网格依附第三人称网格并仅为拥有者显示。[客户端第一人称设计](../Design/02-client.md#2-移动与第一人称表现)
 
 ## 7. F04-02 网络同步与服务端防作弊
 
@@ -199,4 +201,5 @@
 | 2026-11-24 | 新建 F04-04：冲刺复制状态、可靠冲刺 RPC、服务器权威速度、阶段移动门控、冲刺与开火互斥 | 新增 `bIsSprinting`（复制）、`Server_SetSprint`、`IsSprinting`、`ApplySprintSpeed`、`UpdateMovementPermission`；开火校验链新增第 11 步与拒绝码 `Sprinting` | C++ 编译与仓库文本检查待执行；双端同步与门控待验证 |
 | 2026-11-24 | 新增 F04-02：网络参数显式化、服务端水平位移校验与拉回、冲刺本地预测与去抖、`Client_SetSprintRejected` 拒绝回滚、`BattleTestTeleport` 调试命令 | 新增 `Client_SetSprintRejected`（Reliable Client RPC）、`Tick` 防作弊校验、`RecordMovementBaseline`、`BattleTestTeleport`；`ApplySprintSpeed` 区分本地预测与权威值；冲刺 RPC 发送增加意图去抖 | C++ 编译与仓库文本检查待执行；防作弊拉回与预测回滚待验证 |
 | 2026-11-24 | 修正：`BattleTestTeleport` 执行条件放宽为仅 `IsLocallyControlled()`（允许 Listen Server 主机自检）；网络更新频率改用 `SetNetUpdateFrequency`／`SetMinNetUpdateFrequency` 消除 C4996 | 调试命令的宿主范围扩大，服务端校验逻辑不变；网络参数取值不变 | 待编译与联机验证 |
+| 2026-11-29 | Battle 旧启动入口使用角色蓝图，修正第一人称组件类型并补齐网格和动画配置 | 移动与输入对外契约不变；第一人称摄像机能在独立游戏进程解析 `head` 挂接点 | UE 5.8.3 Editor 编译通过，独立进程确认角色蓝图、网格、动画类与摄像机挂接；双端 PIE 和渲染画面待验证 |
 

@@ -99,6 +99,8 @@
 
 ## 5. 初始化装配时序
 
+默认对战角色 `BP_BattleCharacter` 将 `WeaponDefinition` 指向 `DA_Rifle`。地图的 GameMode 蓝图与原生联调入口默认使用同一角色蓝图。配置方法见[比赛状态](MatchState.md#7-激活方式)。
+
 | 步骤 | 位置 | 执行端 | 条件 | 行为 |
 | --- | --- | --- | --- | --- |
 | 1 | `ABattleCharacter` 构造函数 | 两端 | — | `bReplicates = true`；创建并挂接 `UBattleWeaponComponent` 到根组件 |
@@ -451,3 +453,4 @@ M1／S3 阶段规则由 C++ 实现。Lua 规则接入点（开火、换弹、伤
 | 2026-11-15 | 补充 `ClientRoundId` 来源约束：必须取自复制的 `ABattleGameState`，不得从 GameMode 读取 | 契约说明补充，无代码变更 | F05-03 双端验证通过（RoundId=1 双方一致、扣弹正常、Multicast 双端接收） |
 | 2026-11-15 | `BattleTestFire` 从 `ABattleCharacter` 移到 `ABattlePlayerController`（Exec 需挂在 PC 上才能被控制台接收）；新增 `ABattleCharacter::DebugTriggerFire()`；拒绝日志由 `Verbose` 提升为 `Warning` | 新增 `ABattlePlayerController::BattleTestFire`、`ABattleCharacter::DebugTriggerFire`；移除 `ABattleCharacter::BattleTestFire` | 待编译与 PIE 验证 |
 | 2026-11-17 | 将拥有者可见弹药与换弹复制状态接入正式 Battle HUD | 四个状态字段改为统一 RepNotify；新增 `OnWeaponStateChanged`、`ABattleCharacter::GetWeaponReloadDuration()`；不改变服务器写入权威和现有 RPC | UE 5.8 `Project_FPSEditor Win64 Development` 编译通过；双端 PIE 待验证 |
+| 2026-11-29 | 原生联调入口生成默认角色蓝图，使用其 `DA_Rifle` 出生装备配置，并修正第一人称骨骼网格 | 武器接口对外契约不变，出生装备由服务器角色的 `BeginPlay` 执行；`GetServerShotOrigin` 读取的摄像机恢复 `head` 挂接 | UE 5.8.3 Editor 编译通过；独立进程确认 `DA_Rifle` 配置与摄像机挂接；射击命中和联机复制待验证 |

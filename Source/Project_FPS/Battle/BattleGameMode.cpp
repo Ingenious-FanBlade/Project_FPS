@@ -11,19 +11,25 @@
 
 ABattleGameMode::ABattleGameMode()
 {
-	// 正式对战类接线。方案②以 PIE／命令行 URL 参数指定本 C++ 类，
-	// 全部默认类在此显式绑定，不依赖任何蓝图资产。
 	GameStateClass = ABattleGameState::StaticClass();
 	PlayerStateClass = ABattlePlayerState::StaticClass();
 	PlayerControllerClass = ABattlePlayerController::StaticClass();
-	DefaultPawnClass = ABattleCharacter::StaticClass();
+	DefaultPawnClass = nullptr;
 }
 
 void ABattleGameMode::InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage)
 {
-	Super::InitGame(MapName, Options, ErrorMessage);
+	if (!DefaultPawnClass)
+	{
+		DefaultPawnClass = FallbackPawnClass.LoadSynchronous();
+		if (!DefaultPawnClass)
+		{
+			UE_LOG(LogProject_FPS, Error, TEXT("%s: No default Pawn class. Check FallbackPawnClass in DefaultGame.ini (current value: %s)."),
+				*GetName(), *FallbackPawnClass.ToString());
+		}
+	}
 
-	// 注意：此处 GameState 尚未创建，RoundId 与阶段在 PostInitializeComponents 中提交。
+	Super::InitGame(MapName, Options, ErrorMessage);
 }
 
 void ABattleGameMode::PostInitializeComponents()

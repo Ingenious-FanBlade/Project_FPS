@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Project_FPSGameMode.h"
 #include "BattleTypes.h"
+#include "UObject/SoftObjectPtr.h"
 #include "BattleGameMode.generated.h"
 
 class ABattleCharacter;
@@ -22,8 +23,7 @@ class ABattlePlayerState;
  * 生成入口与阶段推进骨架 Waiting -> Countdown -> InProgress。
  * 比分、胜负、计分、结算、分队、匹配均属 M2。
  *
- * 本类不设 abstract：方案②以 PIE／命令行 URL 参数直接指定本 C++ 类，
- * 由引擎实例化。
+ * 可由蓝图子类设置 Default Pawn Class，也兼容直接指定本原生类的旧联调入口。
  */
 UCLASS(config = Game)
 class PROJECT_FPS_API ABattleGameMode : public AProject_FPSGameMode
@@ -32,7 +32,7 @@ class PROJECT_FPS_API ABattleGameMode : public AProject_FPSGameMode
 
 public:
 
-	/** Constructor; binds the Battle GameState, PlayerState, PlayerController and Pawn classes. */
+	/** Constructor; binds the Battle GameState, PlayerState and PlayerController classes. */
 	ABattleGameMode();
 
 public:
@@ -66,7 +66,7 @@ public:
 
 protected:
 
-	/** 游戏初始化：记录初始化完成，RoundId 与阶段在 PostInitializeComponents 提交。 */
+	/** 在首次生成玩家前解析未由 GameMode 蓝图指定的默认 Pawn 类。 */
 	virtual void InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage) override;
 
 	/** GameState 就绪后建立第一局标识与初始阶段。 */
@@ -91,6 +91,10 @@ protected:
 	double GetServerTimeSeconds() const;
 
 protected:
+
+	/** DefaultPawnClass 未设置时使用的角色蓝图类，配置在 DefaultGame.ini。 */
+	UPROPERTY(Config)
+	TSoftClassPtr<ABattleCharacter> FallbackPawnClass;
 
 	/** M1 直连联调：Waiting -> Countdown -> InProgress。M3 由匹配名单替代。 */
 	UPROPERTY(EditDefaultsOnly, Config, Category = "Battle|M1 Debug")
