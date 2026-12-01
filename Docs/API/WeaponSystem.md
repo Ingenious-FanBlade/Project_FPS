@@ -117,11 +117,17 @@
 
 **重生配合**：`BeginPlay` 触发意味着 F06-04 销毁并重建角色后会自动重新装备并重置弹药，无需额外调用。
 
+### 5.1 第三人称步枪左手握持
+
+- `BP_ShooterWeapon_Rifle` 开启 `Replicates`，相关客户端接收服务器生成的步枪 Actor，并通过其第三人称网格读取 `GripPoint_002`。
+- `ABP_TP_Rifle_Battle` 从当前角色的附着 Actor 获取 `AShooterWeapon::GetThirdPersonMesh()`。它将枪上握点转换到角色的 `hand_r` 空间，再用 `FABRIK` 驱动第三人称 `hand_l`。步枪仍由角色右手的武器插槽带动。
+- 动画蓝图的 `LeftHandGripOffset` 是相对于枪上握点的 `Transform`，由动画蓝图自己读取。当前默认位移为 `(4.323, -6.374, -3.831)` cm，旋转按 Roll、Pitch、Yaw 为 `(95.202, 9.546, 149.522)` 度，缩放为 `(1, 1, 1)`。本地动画解算消费该值。
+
 ## 6. F05 子任务接入状态
 
 | 任务 | 主要接入点 | 当前状态 |
 | --- | --- | --- |
-| F05-02 | `UBattleWeaponDefinition::FiringMontage`；`ABattleCharacter::PlayFiringMontage`／`AddWeaponRecoil` 空实现；`FireAction` 属性 | 未实现 |
+| F05-02 | `ABP_TP_Rifle_Battle` 的左手握持 IK | 第三人称步枪握持校正已接入，开火和换弹动画待接入 |
 | F05-03 | `Server_Fire`、权威弹药校验与扣减、ShotId 去重 | 已实现；LifeId 校验待 F06 |
 | F05-04 | 服务器射线、`FBattleShotResult`、拥有者弹药 HUD 刷新 | 射线和 HUD 已实现；伤害提交待 F06 |
 | F05-05 | `Server_Reload`、权威计时与弹药转移、拥有者换弹 HUD | 已实现；死亡／比赛结束中断触发分别待 F06／F08 |
@@ -441,7 +447,7 @@ M1／S3 阶段规则由 C++ 实现。Lua 规则接入点（开火、换弹、伤
 | 存活校验（F06） | 占位为存活，恒不拒绝 |
 | `Multicast_FireEffect` 的实际表现 | 当前仅日志，无声音／动画／枪口效果 |
 | `Multicast_ReloadEffect` 的实际表现 | 当前仅日志，无换弹动作 |
-| 武器 Actor 自身是否复制 | 保持不复制；玩家弹道改为服务器射线后，武器 Actor 仅承担表现 |
+| 武器 Actor 自身是否复制 | 默认 `BP_ShooterWeapon_Rifle` 已开启复制，客户端使用其第三人称网格读取左手握点。权威弹药由角色武器组件复制 |
 | 数据资产实例 | 需在编辑器创建（C++ 类无默认资产） |
 | 双端装备与弹药复制 | 部分验证：弹匣与备用弹药的双客户端拥有者隔离有效；装备表现及完整状态变化仍待验证 |
 | Dedicated Server 上的装备与开火流程 | 待验证 |
@@ -464,3 +470,4 @@ M1／S3 阶段规则由 C++ 实现。Lua 规则接入点（开火、换弹、伤
 | 2026-11-17 | 将拥有者可见弹药与换弹复制状态接入正式 Battle HUD | 四个状态字段改为统一 RepNotify；新增 `OnWeaponStateChanged`、`ABattleCharacter::GetWeaponReloadDuration()`；不改变服务器写入权威和现有 RPC | UE 5.8 `Project_FPSEditor Win64 Development` 编译通过；双端 PIE 待验证 |
 | 2026-11-25 | 补充拥有者可见弹药的双客户端隔离验证记录 | 对外契约不变 | 用户确认弹匣与备用弹药在双客户端之间保持 `COND_OwnerOnly` 隔离；换弹状态与进度、开火扣弹、换弹转移、装备表现和 Dedicated Server 路径不在本次验证范围内 |
 | 2026-11-29 | 原生联调入口生成默认角色蓝图，使用其 `DA_Rifle` 出生装备配置，并修正第一人称骨骼网格 | 武器接口对外契约不变，出生装备由服务器角色的 `BeginPlay` 执行；`GetServerShotOrigin` 读取的摄像机恢复 `head` 挂接 | UE 5.8.3 Editor 编译通过；独立进程确认 `DA_Rifle` 配置与摄像机挂接；射击命中和联机复制待验证 |
+| 2026-12-02 | 第三人称步枪左手通过 FABRIK 对齐 `GripPoint_002` | 默认步枪开启 Actor 复制。新增动画蓝图握点偏移配置，复用现有出生装备与 RPC | UE 5.8.3 隔离项目重新编译角色、步枪及第三人称动画蓝图通过，并确认默认偏移、步枪复制和握点。仓库检查通过，隔离版双客户端画面待验证 |
