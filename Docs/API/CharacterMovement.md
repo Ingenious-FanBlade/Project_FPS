@@ -103,17 +103,19 @@
 | 第 11 步（射速之后、ShotId 去重之前） | `bIsSprinting == true` → 拒绝 | `Sprinting` |
 
 - 放在去重之前，**不消耗 ShotId 编号**。
-- M1 取舍：**拒绝**而非自动取消冲刺；玩家须先松开冲刺键再开火。
-- 设计原文为「按下射击时结束冲刺」，本实现与其存在差异，见第 7 节。
+- 玩家须先结束冲刺才能开火。拥有者在冲刺期间持续按住全自动武器的开火键，冲刺结束后可在下次续发检查中恢复开火。参见[拥有者开火输入](WeaponSystem.md#61-拥有者开火输入)。
+- 设计原文为「按下射击时结束冲刺」，本实现与其存在差异，见第 9 节。
 
-## 6. 输入
+## 6. 输入与第一人称组件
 
 | 动作 | 资产 | 绑定 |
 | --- | --- | --- |
 | `SprintAction` | 复用 `Content/Variant_Horror/Input/IA_Sprint` | `Started` → `Input_StartSprint`；`Completed` → `Input_StopSprint` |
 
-- 资产在 `SetupPlayerInputComponent` 中按路径加载（方案②无蓝图可配置），加载失败打 `Warning` 且不绑定。
+- `SetupPlayerInputComponent` 优先使用角色蓝图配置的输入动作。`SprintAction` 留空时按上表路径加载，加载失败记录 `Warning` 并跳过绑定。角色蓝图的选用见[比赛状态](MatchState.md#7-激活方式)。
 - 绑定方式与既有移动／跳跃输入一致。
+- `Content/Battle/BP_BattleCharacter.uasset` 的 `First Person Mesh` 使用运行时 `USkeletalMeshComponent`，设为 `SKM_Manny_Simple` 和 `ABP_FP_Copy`。继承的 `First Person Camera` 挂在该网格的 `head` 骨骼上，并使用控制器旋转。
+- 第三人称 `CharacterMesh0` 使用 `ABP_Unarmed`，相对位置 `(-20, 0, -96)` cm、偏航 `-90°`，与现有第一人称模板的角色骨架对齐。第一人称网格依附第三人称网格并仅为拥有者显示。[客户端第一人称设计](../Design/02-client.md#2-移动与第一人称表现)
 
 ## 7. F04-02 网络同步与服务端防作弊
 
@@ -252,4 +254,5 @@
 | 2026-11-24 | 修正：`BattleTestTeleport` 执行条件放宽为仅 `IsLocallyControlled()`（允许 Listen Server 主机自检）；网络更新频率改用 `SetNetUpdateFrequency`／`SetMinNetUpdateFrequency` 消除 C4996 | 调试命令的宿主范围扩大，服务端校验逻辑不变；网络参数取值不变 | 待编译与联机验证 |
 | 2026-11-28 | 新增 M2 阶段清理：离开 `InProgress` 时中断换弹、取消冲刺、禁用移动与输入；新增 `UpdateInputPermission`；新增 `BattleTestPhase` 调试命令 | 新增 `HandlePhaseExitActive`、`UpdateInputPermission`、`LastKnownPhase`、`BattleTestPhase`；既有 RPC 与校验链不变 | C++ 编译与仓库文本检查待执行；阶段清理待 `BattleTestPhase` 验证 |
 | 2026-11-28 | 修正：`BattleTestPhase` 改为任意窗口可用（客户端经 `Server_BattleTestPhase` 可靠 RPC 转发）；防作弊容差放宽为倍率 `1.5`、基础 `10.0` cm，并新增 `MovementRevertExcessThresholdCms=50.0` 抖动忽略阈值 | 新增 `Server_BattleTestPhase`（Reliable Server RPC）与 `MovementRevertExcessThresholdCms` 配置项；校验公式语义不变，阈值调整；`MovementSpeedToleranceRatio` 1.05→1.5、`MovementToleranceCms` 2.0→10.0 | C++ 编译与仓库文本检查待执行；正常移动不再误杀、瞬移仍被拉回待验证 |
+| 2026-11-29 | Battle 旧启动入口使用角色蓝图，修正第一人称组件类型并补齐网格和动画配置 | 移动与输入对外契约不变；第一人称摄像机能在独立游戏进程解析 `head` 挂接点 | UE 5.8.3 Editor 编译通过，独立进程确认角色蓝图、网格、动画类与摄像机挂接；双端 PIE 和渲染画面待验证 |
 

@@ -69,8 +69,7 @@ void ABattleCharacter::BeginPlay()
 
 void ABattleCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 {
-	// 方案②以 C++ 类直接启动，没有蓝图实例可配置基类的输入动作；
-	// 若不在绑定前赋值，基类 BindAction 会收到 nullptr 并静默跳过，表现为无法移动与观察。
+	// 输入动作未在角色蓝图配置时，在基类绑定前补齐默认资产。
 	if (!MoveAction)
 	{
 		MoveAction = LoadObject<UInputAction>(nullptr, TEXT("/Game/Input/Actions/IA_Move.IA_Move"));
