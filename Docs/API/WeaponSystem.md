@@ -1,15 +1,16 @@
-# 武器系统接口（F05-01 / F05-03 / F05-04 / F05-05）
+# 武器系统接口（F05-01 / F05-02 / F05-03 / F05-04 / F05-05）
 
 ## 1. 模块职责与状态
 
-本模块实现 F05 在 S3 范围内的服务端能力：步枪数据资产与出生装备、权威开火校验、服务器射线命中、换弹与中断。
+本模块负责步枪数据与出生装备、客户端开火输入与本地动画、权威开火校验、服务器射线命中、换弹与中断。
 
 - 实现状态：
   - **F05-01 已实现**：数据资产定义、角色 `bReplicates`、服务器出生装备、权威弹药初始化。
-  - **F05-03 已实现**：`Server_Fire` 不可靠 RPC、13 项校验链、权威扣弹、表现通知占位。
+  - **F05-03 已实现**：`Server_Fire` 不可靠 RPC、14 项校验链、权威扣弹、表现通知占位。
   - **F05-04 已实现（部分）**：服务器权威射线与命中解析、`FBattleShotResult` 参数准备；伤害提交待 F06。
   - **F05-05 已实现**：`Server_Reload` 可靠 RPC、10 项校验链、服务端计时、弹药转移、中断接口。
-- **未实现**：本地开火与换弹表现（F05-02）、伤害提交与友军过滤（F06）、LifeId 校验（F06）、死亡／比赛结束触发的换弹中断（F06／M2）。
+- **F05-02 部分接入**：拥有者客户端单发、按住连发与第一人称开火和换弹动画，双客户端画面待验证。
+- **未实现**：伤害提交与友军过滤（F06）、LifeId 校验（F06）、死亡触发的换弹中断（F06）。
 - 调用方：服务器 `ABattleCharacter` 自身在出生时装备；开火与换弹请求由拥有者客户端经 RPC 提交。
 - 执行端：武器生成、弹药初始化、开火校验、射线判定与换弹计时**仅服务器**；弹药状态与表现按拥有者／广播复制。
 - 设计依据：[玩法设计第 4 节战斗数值与判定](../Design/01-gameplay.md#4-战斗数值与判定)、[服务端设计第 4 节操作请求与同步](../Design/03-server.md#4-操作请求与同步)、[总览 F05](../Design/00-overview.md#63-可认领的功能与模块清单)。
@@ -19,6 +20,7 @@
 - `Source/Project_FPS/Battle/Data/BattleWeaponDefinition.h/.cpp`
 - `Source/Project_FPS/Battle/Components/BattleWeaponComponent.h/.cpp`
 - `Source/Project_FPS/Battle/BattleCharacter.h/.cpp`
+- [`Content/Script/Client/Characters/BP_BattleCharacter.lua`](../../Content/Script/Client/Characters/BP_BattleCharacter.lua)
 - 复用的模板武器：`Source/Project_FPS/Variant_Shooter/Weapons/ShooterWeapon.h/.cpp`（未修改）
 
 配套模块：[比赛状态](MatchState.md)、[玩家公共状态](PlayerState.md)、[基础战斗 HUD](BattleHUD.md)。
@@ -41,12 +43,12 @@
 | --- | --- | --- | --- | --- |
 | `DisplayName` | `FText` | 空 | — | 界面显示名 |
 | `DamagePerShot` | `float` | `25.0` | `0..1000` | 单发伤害；首版不区分头部倍率 |
-| `FireInterval` | `float` | `0.1` | `0.01..5` 秒 | 射击间隔 |
+| `FireInterval` | `float` | `0.1` | `0.01..5` 秒 | 本地发出请求和服务器接受开火时采用的最小射击间隔 |
 | `MagazineSize` | `int32` | `30` | `1..300` | 弹匣容量 |
 | `InitialReserveAmmo` | `int32` | `90` | `0..600` | 出生备用弹药 |
 | `ReloadDuration` | `float` | `2.0` | `0.1..10` 秒 | 换弹耗时（F05-05 使用） |
 | `MaxRange` | `float` | `10000.0` | `100..100000` cm | 最大射击距离（F05-04 使用） |
-| `bFullAuto` | `bool` | `true` | — | 是否全自动 |
+| `bFullAuto` | `bool` | `true` | — | `true` 时按住续发，`false` 时每次按下最多一发 |
 
 数值基线取自[玩法设计](../Design/01-gameplay.md#4-战斗数值与判定)：生命 100、单发 25、间隔 0.1 秒、弹匣 30、备用 90、换弹 2 秒。
 
@@ -57,7 +59,7 @@
 | `WeaponClass` | `TSoftClassPtr<AShooterWeapon>` | 空 | 要生成的武器 Actor 类；为空时不可装备 |
 | `FirstPersonAnimInstanceClass` | `TSoftClassPtr<UAnimInstance>` | 空 | 第一人称动画蓝图 |
 | `ThirdPersonAnimInstanceClass` | `TSoftClassPtr<UAnimInstance>` | 空 | 第三人称动画蓝图 |
-| `FiringMontage` | `TSoftObjectPtr<UAnimMontage>` | 空 | 开火蒙太奇（F05-02 使用） |
+| `FiringMontage` | `TSoftObjectPtr<UAnimMontage>` | 空 | 预留的开火蒙太奇配置。当前第一人称开火直接引用 `FP_Rifle_Shoot_Montage` |
 | `FirstPersonWeaponSocket` | `FName` | `HandGrip_R` | 第一人称挂接插槽 |
 | `ThirdPersonWeaponSocket` | `FName` | `HandGrip_R` | 第三人称挂接插槽 |
 
@@ -123,11 +125,15 @@
 - `ABP_TP_Rifle_Battle` 从当前角色的附着 Actor 获取 `AShooterWeapon::GetThirdPersonMesh()`。它将枪上握点转换到角色的 `hand_r` 空间，再用 `FABRIK` 驱动第三人称 `hand_l`。步枪仍由角色右手的武器插槽带动。
 - 动画蓝图的 `LeftHandGripOffset` 是相对于枪上握点的 `Transform`，由动画蓝图自己读取。当前默认位移为 `(4.323, -6.374, -3.831)` cm，旋转按 Roll、Pitch、Yaw 为 `(95.202, 9.546, 149.522)` 度，缩放为 `(1, 1, 1)`。本地动画解算消费该值。
 
+### 5.2 第一人称握姿采样与编辑器预览
+
+`BP_BattleCharacter` 在角色蓝图中读取第一人称手臂的 `hand_l` 和所附步枪第一人称网格的 `GripPoint_002`，用相对变换记录采样值 `SampledLeftHandGripOffset`，供调试时查看。第三人称 IK 仍读取 `ABP_TP_Rifle_Battle` 自身的偏移配置。`SK_Mannequin` 保存了步枪的编辑器预览附件，游戏内的装备继续走服务器生成与挂接流程。
+
 ## 6. F05 子任务接入状态
 
 | 任务 | 主要接入点 | 当前状态 |
 | --- | --- | --- |
-| F05-02 | `ABP_TP_Rifle_Battle` 的左手握持 IK | 第三人称步枪握持校正已接入，开火和换弹动画待接入 |
+| F05-02 | `BP_BattleCharacter.lua` 的 `FirePressed`、`FireReleased`、`ReloadPressed` | 本地开火输入和第一人称动画已接入，双客户端画面待验证。第三人称步枪左手握持 IK 已接入 |
 | F05-03 | `Server_Fire`、权威弹药校验与扣减、ShotId 去重 | 已实现；LifeId 校验待 F06 |
 | F05-04 | 服务器射线、`FBattleShotResult`、拥有者弹药 HUD 刷新 | 射线和 HUD 已实现；伤害提交待 F06 |
 | F05-05 | `Server_Reload`、权威计时与弹药转移、拥有者换弹 HUD | 已实现；死亡／比赛结束中断触发分别待 F06／F08 |
@@ -138,12 +144,26 @@
 - F05-04 的射线起点应基于服务器角色／武器组件变换，不得直接信任客户端坐标（[服务端设计第 5 节](../Design/03-server.md#5-战斗校验)）。
 - 向 `MagazineAmmo`／`ReserveAmmo` 写入必须经服务器提交；`InitializeAmmo` 已做权威检查，后续修改弹药应复用同一检查口径。
 
+### 6.1 拥有者开火输入
+
+`BP_BattleCharacter` 通过 UnLua 加载 `Client.Characters.BP_BattleCharacter`，由该脚本在拥有者角色上绑定鼠标左键。开火要求本地已取得有效 `RoundId`，且比赛阶段为 `InProgress`。每次尝试读取当前弹匣、冲刺和换弹状态。
+
+| 入口 | 触发 | 行为 |
+| --- | --- | --- |
+| `FirePressed()` | 左键按下 | 尝试开火。全自动武器继续定时检查并发射，半自动武器只尝试一次 |
+| `FireReleased()` | 左键松开 | 清除该角色的续发计时器与持有的 `RoundId`。本地射击间隔继续生效 |
+
+- 续发以 `FireInterval` 为节奏。弹匣为空、冲刺中或换弹中时跳过本次开火。限制解除时，继续按住可在后续检查中恢复发射。
+- 如果按键状态已释放、角色失去本地控制、比赛阶段离开 `InProgress` 或 `RoundId` 变化，下次计时回调会结束续发。`ReceiveEndPlay` 会清除计时器，覆盖角色销毁和切图。
+- 每发重新读取当前视点和瞄准方向，递增该角色的本地 `ShotId`，播放第一人称开火 Montage 并提交一次不可靠 `Server_Fire`。丢包或被拒绝的请求不会重试。扣弹由服务器决定。
+- 例如 `DA_Rifle` 的间隔为 `0.1` 秒，按住左键时先尝试开火一发，再按间隔尝试续发。松开后停止发出新的请求。
+
 ## 7. F05-03 权威开火
 
 ### 7.1 实现状态
 
-- 已实现：`Server_Fire` 请求入口、13 项校验链、权威扣弹、`Multicast_FireEffect` 表现通知（当前仅日志）、`PerformAuthoritativeShot` 空实现。
-- **未实现**：射线检测与伤害提交（F05-04）、换弹（F05-05）、客户端本地预测与 ShotId 生成（F05-02）、LifeId 校验（F06）。
+- 已实现：`Server_Fire` 请求入口、14 项校验链、权威扣弹、`Multicast_FireEffect` 表现通知（当前仅日志）、服务器射线查询。
+- **未实现**：伤害提交与 LifeId 校验（F06）。
 - 执行端：`Server_Fire` 只在服务器执行；`Multicast_FireEffect` 在服务器与所有客户端执行。
 
 ### 7.2 RPC 契约
@@ -207,7 +227,7 @@
 | 5 | 阶段 | `ABattleGameMode::CanAttack(PlayerState)` | `PhaseDenied` |
 | 6 | 存活 | **占位为存活**，待 F06 提供权威存活状态 | `Dead`（当前不可达） |
 | 7 | 武器可用 | `WeaponComponent` 与 `GetCurrentWeapon()` 有效 | `NoWeapon` |
-| 8 | 换弹中 | `IsReloading()` 为真则拒绝；字段由 F05-05 写入，当前恒 `false` | `Reloading` |
+| 8 | 换弹中 | `IsReloading()` 为真则拒绝 | `Reloading` |
 | 9 | 弹药 | `GetMagazineAmmo() > 0` | `NoAmmo` |
 | 10 | 射速 | `服务器世界时间 - LastFireServerTime >= FireInterval`（数据资产） | `RefireRate` |
 | 11 | **冲刺互斥** | `bIsSprinting == true` 则拒绝（F04-04） | `Sprinting` |
@@ -314,14 +334,15 @@ F06 接入要求：
 
 ### 8.6 反馈
 
-`Multicast_FireEffect` 保持现状（日志占位），枪口、声音与开火动画的表现接入属 F05-02。命中反馈属 F09-03，依赖 F06 的权威伤害结果，本阶段不新增。
+`Multicast_FireEffect` 当前仅记录日志。拥有者的第一人称开火动画由本地输入流程播放，远端开火动画、枪口和声音表现待接入。命中反馈属 F09-03，依赖 F06 的权威伤害结果。
 
 ## 9. F05-05 换弹与中断
 
 ### 9.1 实现状态
 
 - 已实现：`Server_Reload` 可靠 RPC、10 步校验链、服务端计时、弹药转移、中断接口 `InterruptReload`、`Multicast_ReloadEffect` 日志占位。
-- **未实现**：换弹动画与音效（F05-02）、死亡中断的实际触发（F06）、比赛结束中断（M2 阶段流转）。拥有者 HUD 进度已由 F09 接入。
+- **拥有者本地表现**：`Content/Script/Client/Characters/BP_BattleCharacter.lua` 的 `ReloadPressed` 由本地 `R` 键触发。通过本地弹药和换弹状态检查后，在 `ABP_FP_Weapon_Battle` 的 `Arms` 槽播放 `MM_Rifle_Reload` 动态 Montage，按动画长度与 `GetWeaponReloadDuration()` 的比值设置播放速率，随后提交 `Server_Reload`。弹药和换弹进度以服务器复制的状态为准。联机画面待验证。[客户端换弹设计](../Design/02-client.md#换弹与手雷)
+- **未实现**：换弹音效、远端换弹动画和死亡触发的换弹中断（F06）。拥有者 HUD 进度已由 F09 接入，比赛阶段中断见第 9.5 节。
 
 ### 9.2 RPC 契约
 
@@ -345,7 +366,7 @@ F06 接入要求：
 | `bStarted` | `bool` | `true` = 开始，`false` = 完成或中断 |
 | `ServerStartTime` | `double` | 开始时的服务器时间；完成／中断时为 `0` |
 
-当前只输出日志；动画与进度插值属 F05-02。
+当前只输出日志。拥有者的第一人称动画由本地 `ReloadPressed` 触发，HUD 进度由拥有者复制状态驱动。
 
 #### 调试命令（非 Shipping 构建）
 
@@ -432,7 +453,7 @@ M1／S3 阶段规则由 C++ 实现。Lua 规则接入点（开火、换弹、伤
 
 | 项 | 状态 |
 | --- | --- |
-| 开火请求与本地预测（F05-02） | 未实现；`ShotId` 生成与输入绑定属 F05-02 |
+| 开火请求与本地预测（F05-02） | 已接入单发、按住连发、本地开火 Montage 与 `ShotId` 生成（见第 6.1 节）。UE 独立进程模拟输入确认逐发扣弹和松开停火，双客户端实际输入与画面待验证 |
 | 权威开火校验与编号去重（F05-03） | **已实现**（见第 7 节）；LifeId 校验待 F06 |
 | 服务器射线与命中解析（F05-04） | **已实现**（见第 8 节）；起点与方向均取服务器数据 |
 | 伤害提交（F05-04 → F06） | **未实现**；`FBattleShotResult` 已备好，`PerformAuthoritativeShot` 末尾为 TODO 占位 |
@@ -440,7 +461,7 @@ M1／S3 阶段规则由 C++ 实现。Lua 规则接入点（开火、换弹、伤
 | 命中反馈 Multicast | 未实现；属 F09-03，依赖 F06 权威伤害结果 |
 | `VictimLifeId` 填充 | 未实现；待 F06 提供 LifeId |
 | 换弹开始／结束、弹药转移、中断（F05-05） | **已实现**（见第 9 节）；主动取消刻意不实现 |
-| 换弹动画与音效 | 未实现；属 F05-02 |
+| 换弹动画与音效 | 本地第一人称动画已接入，双客户端画面待验证。远端动画与音效待实现 |
 | 拥有者 HUD 弹药与换弹进度 | **已实现代码接入**；2026-11-25 用户确认弹匣与备用弹药的双客户端 `COND_OwnerOnly` 隔离有效；换弹状态与进度、开火扣弹及换弹转移显示仍待分别验证 |
 | 死亡触发的换弹中断 | 未实现；`InterruptReload` 已提供，待 F06 调用 |
 | 阶段离开 `InProgress` 时的换弹中断 | **已实现**（见第 9.5 节）；联机行为待验证，正式结算流转待 M2 接入 |
@@ -470,4 +491,7 @@ M1／S3 阶段规则由 C++ 实现。Lua 规则接入点（开火、换弹、伤
 | 2026-11-17 | 将拥有者可见弹药与换弹复制状态接入正式 Battle HUD | 四个状态字段改为统一 RepNotify；新增 `OnWeaponStateChanged`、`ABattleCharacter::GetWeaponReloadDuration()`；不改变服务器写入权威和现有 RPC | UE 5.8 `Project_FPSEditor Win64 Development` 编译通过；双端 PIE 待验证 |
 | 2026-11-25 | 补充拥有者可见弹药的双客户端隔离验证记录 | 对外契约不变 | 用户确认弹匣与备用弹药在双客户端之间保持 `COND_OwnerOnly` 隔离；换弹状态与进度、开火扣弹、换弹转移、装备表现和 Dedicated Server 路径不在本次验证范围内 |
 | 2026-11-29 | 原生联调入口生成默认角色蓝图，使用其 `DA_Rifle` 出生装备配置，并修正第一人称骨骼网格 | 武器接口对外契约不变，出生装备由服务器角色的 `BeginPlay` 执行；`GetServerShotOrigin` 读取的摄像机恢复 `head` 挂接 | UE 5.8.3 Editor 编译通过；独立进程确认 `DA_Rifle` 配置与摄像机挂接；射击命中和联机复制待验证 |
+| 2026-12-01 | 将拥有者第一人称换弹 Montage 的目标槽对齐到 `ABP_FP_Weapon_Battle` 的 `Arms` | 对外契约不变，`Server_Reload` 和权威弹药状态沿用现有流程 | 已核对蓝图资产中的 `SlotName`。UE 5.8.3 独立进程模拟 `R` 键，确认第一人称 Montage 已启动，权威弹匣补回一发且备用弹药减少一发。双客户端画面待验证 |
+| 2026-12-02 | Battle 角色按住左键续发、松开停火，应用 `bFullAuto` 和 `FireInterval` | 本地开火增加松开入口和续发计时，对局内逐发提交原有 `Server_Fire`，服务端 RPC 与权威校验不变 | 仓库检查与 Lua 模拟通过。UE 5.8.3 独立进程模拟按住时权威弹匣从 30 发扣至 24 发，松开后保持 24 发。双客户端实际输入与画面待验证 |
 | 2026-12-02 | 第三人称步枪左手通过 FABRIK 对齐 `GripPoint_002` | 默认步枪开启 Actor 复制。新增动画蓝图握点偏移配置，复用现有出生装备与 RPC | UE 5.8.3 隔离项目重新编译角色、步枪及第三人称动画蓝图通过，并确认默认偏移、步枪复制和握点。仓库检查通过，隔离版双客户端画面待验证 |
+| 2026-12-02 | 保留第一人称握姿采样和步枪预览附件 | 对外契约不变。采样值用于角色蓝图调试，第三人称动画继续使用自身偏移配置 | 已核对资产中的采样字段、握点引用及预览附件，采样值与预览画面待验证 |
