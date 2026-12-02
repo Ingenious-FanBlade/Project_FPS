@@ -3,12 +3,16 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Battle/BattleTypes.h"
 #include "Project_FPSPlayerController.h"
 #include "BattlePlayerController.generated.h"
 
+class ABattleGameState;
+class AGameStateBase;
 class UBattleHUDWidget;
 class UBattleWeaponComponent;
 class UShooterBulletCounterUI;
+class UWorld;
 
 /**
  * 正式对战玩家控制器（F08-01 的连接宿主）。
@@ -101,6 +105,8 @@ protected:
 
 	virtual void BeginPlay() override;
 	virtual void EndPlay(EEndPlayReason::Type EndPlayReason) override;
+	virtual void PreClientTravel(const FString& PendingURL, ETravelType TravelType, bool bIsSeamlessTravel) override;
+	virtual void NotifyLoadedWorld(FName WorldPackageName, bool bFinalDest) override;
 	virtual void SetupInputComponent() override;
 	virtual void OnPossess(APawn* InPawn) override;
 	virtual void OnUnPossess() override;
@@ -153,4 +159,18 @@ protected:
 	TWeakObjectPtr<APawn> BoundBattlePawn;
 	TWeakObjectPtr<UBattleWeaponComponent> BoundWeaponComponent;
 	FTimerHandle ReloadHUDTimer;
+
+private:
+	void BindMatchPhaseHUD();
+	void UnbindMatchPhaseHUD();
+	void BindMatchPhaseGameState(AGameStateBase* GameState);
+	void RefreshMatchPhaseHUD();
+
+	UFUNCTION()
+	void HandleMatchPhaseChanged(EBattleMatchPhase NewPhase);
+
+	TWeakObjectPtr<UWorld> MatchPhaseWorld;
+	TWeakObjectPtr<ABattleGameState> MatchPhaseGameState;
+	FDelegateHandle GameStateSetHandle;
+	FTimerHandle MatchCountdownHUDTimer;
 };

@@ -7,6 +7,7 @@
 #include "Battle/BattleTypes.h"
 #include "Battle/Components/BattleWeaponComponent.h"
 #include "BattleHUDWidget.h"
+#include "Engine/World.h"
 #include "GameFramework/GameStateBase.h"
 #include "InputMappingContext.h"
 #include "Project_FPS.h"
@@ -29,12 +30,14 @@ void ABattlePlayerController::BeginPlay()
 		BattleHUD->SetDevelopmentPreviewEnabled(bEnableBattleHUDPreview);
 	}
 	RefreshPawnBinding();
+	BindMatchPhaseHUD();
 
 	// 不在此处写入生命值：模板角色的比例式生命是伪数据，权威生命由 F06 提供。
 }
 
 void ABattlePlayerController::EndPlay(EEndPlayReason::Type EndPlayReason)
 {
+	UnbindMatchPhaseHUD();
 	UnbindFromBattlePawn();
 	ResetBattleHUDCombatFeedback();
 
@@ -51,6 +54,21 @@ void ABattlePlayerController::EndPlay(EEndPlayReason::Type EndPlayReason)
 	}
 
 	Super::EndPlay(EndPlayReason);
+}
+
+void ABattlePlayerController::PreClientTravel(const FString& PendingURL, ETravelType TravelType, bool bIsSeamlessTravel)
+{
+	UnbindMatchPhaseHUD();
+	Super::PreClientTravel(PendingURL, TravelType, bIsSeamlessTravel);
+}
+
+void ABattlePlayerController::NotifyLoadedWorld(FName WorldPackageName, bool bFinalDest)
+{
+	Super::NotifyLoadedWorld(WorldPackageName, bFinalDest);
+	if (bFinalDest)
+	{
+		BindMatchPhaseHUD();
+	}
 }
 
 void ABattlePlayerController::OnPossess(APawn* InPawn)
@@ -357,6 +375,83 @@ void ABattlePlayerController::EnsureBattleHUD()
 	{
 		UE_LOG(LogProject_FPS, Error, TEXT("Could not spawn the native battle HUD widget."));
 	}
+}
+
+void ABattlePlayerController::BindMatchPhaseHUD()
+{
+	UWorld* World = GetWorld();
+	if (!IsValid(BattleHUD) || !World || MatchPhaseWorld.Get() == World)
+	{
+		return;
+	}
+
+	UnbindMatchPhaseHUD();
+	MatchPhaseWorld = World;
+	GameStateSetHandle = World->GameStateSetEvent.AddUObject(this, &ABattlePlayerController::BindMatchPhaseGameState);
+	BindMatchPhaseGameState(World->GetGameState());
+}
+
+void ABattlePlayerController::UnbindMatchPhaseHUD()
+{
+	if (UWorld* World = MatchPhaseWorld.Get())
+	{
+		World->GameStateSetEvent.Remove(GameStateSetHandle);
+	}
+	GameStateSetHandle.Reset();
+	BindMatchPhaseGameState(nullptr);
+	MatchPhaseWorld.Reset();
+}
+
+void ABattlePlayerController::BindMatchPhaseGameState(AGameStateBase* GameState)
+{
+	if (ABattleGameState* PreviousGameState = MatchPhaseGameState.Get())
+	{
+		PreviousGameState->OnMatchPhaseChanged.RemoveDynamic(this, &ABattlePlayerController::HandleMatchPhaseChanged);
+	}
+
+	ABattleGameState* BattleGameState = Cast<ABattleGameState>(GameState);
+	MatchPhaseGameState = BattleGameState;
+	if (BattleGameState)
+	{
+		BattleGameState->OnMatchPhaseChanged.AddUniqueDynamic(this, &ABattlePlayerController::HandleMatchPhaseChanged);
+	}
+	HandleMatchPhaseChanged(BattleGameState ? BattleGameState->GetMatchPhase() : EBattleMatchPhase::None);
+}
+
+void ABattlePlayerController::HandleMatchPhaseChanged(EBattleMatchPhase NewPhase)
+{
+	if (UWorld* World = MatchPhaseWorld.Get())
+	{
+		FTimerManager& TimerManager = World->GetTimerManager();
+		TimerManager.ClearTimer(MatchCountdownHUDTimer);
+		if (NewPhase == EBattleMatchPhase::Countdown)
+		{
+			TimerManager.SetTimer(MatchCountdownHUDTimer, this, &ABattlePlayerController::RefreshMatchPhaseHUD, 0.1f, true);
+		}
+	}
+	RefreshMatchPhaseHUD();
+}
+
+void ABattlePlayerController::RefreshMatchPhaseHUD()
+{
+	if (!IsValid(BattleHUD))
+	{
+		return;
+	}
+
+	const ABattleGameState* GameState = MatchPhaseGameState.Get();
+	const EBattleMatchPhase Phase = GameState ? GameState->GetMatchPhase() : EBattleMatchPhase::None;
+	int32 RemainingSeconds = -1;
+	if (Phase == EBattleMatchPhase::Countdown)
+	{
+		const double Deadline = GameState->GetPhaseEndServerTime();
+		if (Deadline > 0.0 && FMath::IsFinite(Deadline))
+		{
+			const double Seconds = Deadline - GameState->GetServerWorldTimeSeconds();
+			RemainingSeconds = FMath::CeilToInt32(FMath::Clamp(Seconds, 0.0, static_cast<double>(MAX_int32)));
+		}
+	}
+	BattleHUD->ReceiveMatchPhase(Phase, RemainingSeconds);
 }
 
 void ABattlePlayerController::RefreshPawnBinding()

@@ -79,6 +79,20 @@ void UBattleHUDWidget::ReceiveReloadState(bool bIsReloading, float NormalizedPro
 	BP_ReceiveReloadState(bIsReloading, NormalizedProgress);
 }
 
+void UBattleHUDWidget::ReceiveMatchPhase(EBattleMatchPhase Phase, int32 RemainingSeconds)
+{
+	BP_ReceiveMatchPhase(Phase, RemainingSeconds);
+}
+
+void UBattleHUDWidget::SetMatchPhaseDisplay(const FString& Prompt)
+{
+	if (MatchPhasePanel && MatchPhaseText)
+	{
+		MatchPhaseText->SetText(FText::FromString(Prompt));
+		MatchPhasePanel->SetVisibility(Prompt.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+	}
+}
+
 void UBattleHUDWidget::ReceiveHitConfirmed()
 {
 	BP_ReceiveHitConfirmed();
@@ -314,6 +328,17 @@ void UBattleHUDWidget::BuildNativeLayout()
 	DeathText->SetJustification(ETextJustify::Center);
 	DeathPanel->SetContent(DeathText);
 	SetDeathDisplay(false, 0.0f);
+
+	MatchPhasePanel = MakePanel(WidgetTree, TEXT("MatchPhasePanel"));
+	UCanvasPanelSlot* MatchPhaseSlot = RootCanvas->AddChildToCanvas(MatchPhasePanel);
+	MatchPhaseSlot->SetAnchors(FAnchors(0.5f, 0.0f));
+	MatchPhaseSlot->SetAlignment(FVector2D(0.5f, 0.0f));
+	MatchPhaseSlot->SetPosition(FVector2D(0.0f, 32.0f));
+	MatchPhaseSlot->SetAutoSize(true);
+	MatchPhaseText = MakeText(WidgetTree, TEXT("MatchPhaseText"), FText::GetEmpty(), 22);
+	MatchPhaseText->SetJustification(ETextJustify::Center);
+	MatchPhasePanel->SetContent(MatchPhaseText);
+	MatchPhasePanel->SetVisibility(ESlateVisibility::Collapsed);
 
 	ProtectionPanel = MakePanel(WidgetTree, TEXT("ProtectionPanel"));
 	UCanvasPanelSlot* ProtectionSlot = RootCanvas->AddChildToCanvas(ProtectionPanel);

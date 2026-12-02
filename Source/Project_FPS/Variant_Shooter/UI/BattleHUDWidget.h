@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Battle/BattleTypes.h"
 #include "Blueprint/UserWidget.h"
 #include "UnLuaInterface.h"
 #include "BattleHUDWidget.generated.h"
@@ -36,6 +37,8 @@ public:
 	/** Pass externally owned reload state into the Lua display flow. */
 	void ReceiveReloadState(bool bIsReloading, float NormalizedProgress);
 
+	void ReceiveMatchPhase(EBattleMatchPhase Phase, int32 RemainingSeconds);
+
 	/** Pass confirmed, presentation-only combat feedback into Lua. */
 	void ReceiveHitConfirmed();
 	void ReceiveDamageFeedback();
@@ -60,6 +63,9 @@ public:
 	/** Native render endpoint used by Lua. */
 	UFUNCTION(BlueprintCallable, Category="Battle HUD|Display")
 	void SetReloadDisplay(bool bIsReloading, float NormalizedProgress);
+
+	UFUNCTION(BlueprintCallable, Category="Battle HUD|Display")
+	void SetMatchPhaseDisplay(const FString& Prompt);
 
 	UFUNCTION(BlueprintCallable, Category="Battle HUD|Display")
 	void SetHitDisplay(bool bVisible);
@@ -95,6 +101,9 @@ protected:
 
 	UFUNCTION(BlueprintImplementableEvent, Category="Battle HUD|Flow")
 	void BP_ReceiveReloadState(bool bIsReloading, float NormalizedProgress);
+
+	UFUNCTION(BlueprintImplementableEvent, Category="Battle HUD|Flow")
+	void BP_ReceiveMatchPhase(EBattleMatchPhase Phase, int32 RemainingSeconds);
 
 	UFUNCTION(BlueprintImplementableEvent, Category="Battle HUD|Flow")
 	void BP_ReceiveHitConfirmed();
@@ -137,6 +146,12 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UProgressBar> ReloadBar;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UBorder> MatchPhasePanel;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> MatchPhaseText;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UBorder> DamageOverlay;
