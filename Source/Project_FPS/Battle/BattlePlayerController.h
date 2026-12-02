@@ -10,6 +10,7 @@
 class ABattleGameState;
 class AGameStateBase;
 class UBattleHUDWidget;
+class UBattleMenuWidget;
 class UBattleWeaponComponent;
 class UShooterBulletCounterUI;
 class UWorld;
@@ -33,6 +34,19 @@ public:
 
 	/** Constructor */
 	ABattlePlayerController();
+
+	virtual bool IsMoveInputIgnored() const override;
+	virtual bool IsLookInputIgnored() const override;
+
+	/** Local input gate shared by the menu and the owning pawn's input handlers. */
+	UFUNCTION(BlueprintPure, Category = "Battle Menu")
+	bool IsBattleMenuBlockingInput() const { return BattleMenu != nullptr || bLeavingBattle; }
+
+	UFUNCTION(BlueprintCallable, Category = "Battle Menu")
+	void CloseBattleMenu();
+
+	UFUNCTION(BlueprintCallable, Category = "Battle Menu")
+	void ConfirmLeaveBattle();
 
 public:
 
@@ -161,6 +175,13 @@ protected:
 	FTimerHandle ReloadHUDTimer;
 
 private:
+	void OpenBattleMenu();
+
+	UPROPERTY(Transient)
+	TObjectPtr<UBattleMenuWidget> BattleMenu;
+
+	bool bLeavingBattle = false;
+
 	void BindMatchPhaseHUD();
 	void UnbindMatchPhaseHUD();
 	void BindMatchPhaseGameState(AGameStateBase* GameState);

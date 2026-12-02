@@ -36,6 +36,9 @@ public:
 	/** Constructor */
 	ABattleCharacter();
 
+	/** End held local actions before the Battle menu takes input focus. */
+	void ReleaseLocalBattleInput();
+
 protected:
 
 	/** 射击输入动作（复用 Content/Variant_Shooter/Input/Actions/IA_Shoot）。F05-03 绑定。 */
@@ -123,6 +126,9 @@ protected:
 	/** 本地输入：松开冲刺键。 */
 	void Input_StopSprint();
 
+	UFUNCTION(BlueprintImplementableEvent, Category = "Battle|Input")
+	void BP_ReleaseLocalBattleInput();
+
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	//~End F04-04
@@ -190,6 +196,7 @@ protected:
 
 	/** 绑定射击输入。F05-03 接入开火请求入口。 */
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
+	virtual void DoJumpStart() override;
 
 	/** 按当前配置生成并装备武器。执行端：仅服务器。 */
 	void EquipFromDefinition();

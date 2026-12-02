@@ -7,7 +7,11 @@
 #include "Battle/BattleTypes.h"
 #include "Battle/Components/BattleWeaponComponent.h"
 #include "BattleHUDWidget.h"
+#include "Battle/UI/BattleMenuWidget.h"
+#include "Components/InputComponent.h"
+#include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "GameFramework/PlayerInput.h"
 #include "GameFramework/GameStateBase.h"
 #include "InputMappingContext.h"
 #include "Project_FPS.h"
@@ -18,6 +22,16 @@
 ABattlePlayerController::ABattlePlayerController()
 {
 	BattleHUDClass = UBattleHUDWidget::StaticClass();
+}
+
+bool ABattlePlayerController::IsMoveInputIgnored() const
+{
+	return IsBattleMenuBlockingInput() || Super::IsMoveInputIgnored();
+}
+
+bool ABattlePlayerController::IsLookInputIgnored() const
+{
+	return IsBattleMenuBlockingInput() || Super::IsLookInputIgnored();
 }
 
 void ABattlePlayerController::BeginPlay()
@@ -37,6 +51,7 @@ void ABattlePlayerController::BeginPlay()
 
 void ABattlePlayerController::EndPlay(EEndPlayReason::Type EndPlayReason)
 {
+	CloseBattleMenu();
 	UnbindMatchPhaseHUD();
 	UnbindFromBattlePawn();
 	ResetBattleHUDCombatFeedback();
@@ -58,6 +73,7 @@ void ABattlePlayerController::EndPlay(EEndPlayReason::Type EndPlayReason)
 
 void ABattlePlayerController::PreClientTravel(const FString& PendingURL, ETravelType TravelType, bool bIsSeamlessTravel)
 {
+	CloseBattleMenu();
 	UnbindMatchPhaseHUD();
 	Super::PreClientTravel(PendingURL, TravelType, bIsSeamlessTravel);
 }
@@ -129,6 +145,8 @@ void ABattlePlayerController::SetupInputComponent()
 		return;
 	}
 
+	InputComponent->BindKey(EKeys::Escape, IE_Pressed, this, &ABattlePlayerController::OpenBattleMenu);
+
 	// 映射上下文的 AddMappingContext 已由基类 SetupInputComponent 完成；
 	// 子类只负责在此前填好数组，不重复添加同一 IMC。
 
@@ -146,6 +164,71 @@ void ABattlePlayerController::SetupInputComponent()
 	}
 
 	EnsureBattleHUD();
+}
+
+void ABattlePlayerController::OpenBattleMenu()
+{
+	if (!GetLocalPlayer() || IsBattleMenuBlockingInput())
+	{
+		return;
+	}
+
+	BattleMenu = CreateWidget<UBattleMenuWidget>(this, UBattleMenuWidget::StaticClass());
+	if (!BattleMenu || !BattleMenu->AddToPlayerScreen(100))
+	{
+		BattleMenu = nullptr;
+		return;
+	}
+
+	if (ABattleCharacter* BattlePawn = GetPawn<ABattleCharacter>())
+	{
+		BattlePawn->ReleaseLocalBattleInput();
+	}
+
+	if (PlayerInput)
+	{
+		PlayerInput->FlushPressedKeys();
+	}
+	FInputModeUIOnly MenuInput;
+	MenuInput.SetWidgetToFocus(BattleMenu->TakeWidget());
+	MenuInput.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+	SetInputMode(MenuInput);
+	bShowMouseCursor = true;
+}
+
+void ABattlePlayerController::CloseBattleMenu()
+{
+	if (!BattleMenu)
+	{
+		return;
+	}
+
+	BattleMenu->RemoveFromParent();
+	BattleMenu = nullptr;
+	bShowMouseCursor = false;
+	if (PlayerInput)
+	{
+		PlayerInput->FlushPressedKeys();
+	}
+	FInputModeGameOnly GameInput;
+	GameInput.SetConsumeCaptureMouseDown(false);
+	SetInputMode(GameInput);
+}
+
+void ABattlePlayerController::ConfirmLeaveBattle()
+{
+	UWorld* World = GetWorld();
+	if (bLeavingBattle || !BattleMenu || !BattleMenu->IsExitConfirmationVisible() || !GetLocalPlayer()
+		|| !World || World->GetNetMode() != NM_Client || !World->GetNetDriver() || !GEngine)
+	{
+		return;
+	}
+
+	bLeavingBattle = true;
+	CloseBattleMenu();
+	UnbindMatchPhaseHUD();
+	UnbindFromBattlePawn();
+	GEngine->HandleDisconnect(World, World->GetNetDriver());
 }
 
 void ABattlePlayerController::UpdateBattleHUDHealth(float CurrentHealth, float MaxHealth)

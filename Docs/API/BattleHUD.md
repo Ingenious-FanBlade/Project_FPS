@@ -196,3 +196,7 @@ S1（F08-01）为正式对战新建 `ABattlePlayerController`（继承 `AProject
 - Lua 按阶段选择提示，并调用 `SetMatchPhaseDisplay(const FString& Prompt)` 更新原生控件。传入空字符串会折叠面板。面板距顶部 32 个 UMG 布局单位，不接收输入。现有开发预览控制生命、弹药与战斗反馈，比赛阶段提示继续取正式状态。
 - 退出 `Countdown` 时清除计时器，阶段委托继续接收后续阶段。当前世界的 GameState 更换时先移除旧阶段绑定，再读取新状态。切图开始或 Controller `EndPlay` 时清除计时器及世界、阶段委托，并隐藏提示。无缝切图保留 Controller 时，在目标世界重新绑定。同一世界内更换 Pawn 不影响比赛阶段提示。
 - 验证：仓库检查通过，覆盖 97 个文本文件及 2 个 Lua 脚本。使用 Lua 5.4.3 验证了等待、无有效截止时间、正常秒数、0 秒、开局隐藏及清理后刷新。UE 5.8.4 `Project_FPSEditor Win64 Development` 在项目原目录构建通过。用户确认 `Lvl_FirstPerson` 中的等待提示与开局倒计时通过人工测试。
+
+### 2026-12-02 对局菜单接入
+
+F09-04 的本地菜单独立于 Battle HUD。打开或关闭时仍按原有规则显示比赛阶段、弹药和进度。确认退出时由 Controller 清理本客户端的阶段及武器绑定。对外契约不变，双客户端待验收。见[对局菜单与客户端退出](BattleMenu.md)。
