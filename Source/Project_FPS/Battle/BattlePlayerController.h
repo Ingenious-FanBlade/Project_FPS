@@ -3,12 +3,17 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Battle/BattleTypes.h"
 #include "Project_FPSPlayerController.h"
 #include "BattlePlayerController.generated.h"
 
+class ABattleGameState;
+class AGameStateBase;
 class UBattleHUDWidget;
+class UBattleMenuWidget;
 class UBattleWeaponComponent;
 class UShooterBulletCounterUI;
+class UWorld;
 
 /**
  * 正式对战玩家控制器（F08-01 的连接宿主）。
@@ -29,6 +34,19 @@ public:
 
 	/** Constructor */
 	ABattlePlayerController();
+
+	virtual bool IsMoveInputIgnored() const override;
+	virtual bool IsLookInputIgnored() const override;
+
+	/** Local input gate shared by the menu and the owning pawn's input handlers. */
+	UFUNCTION(BlueprintPure, Category = "Battle Menu")
+	bool IsBattleMenuBlockingInput() const { return BattleMenu != nullptr || bLeavingBattle; }
+
+	UFUNCTION(BlueprintCallable, Category = "Battle Menu")
+	void CloseBattleMenu();
+
+	UFUNCTION(BlueprintCallable, Category = "Battle Menu")
+	void ConfirmLeaveBattle();
 
 public:
 
@@ -101,6 +119,8 @@ protected:
 
 	virtual void BeginPlay() override;
 	virtual void EndPlay(EEndPlayReason::Type EndPlayReason) override;
+	virtual void PreClientTravel(const FString& PendingURL, ETravelType TravelType, bool bIsSeamlessTravel) override;
+	virtual void NotifyLoadedWorld(FName WorldPackageName, bool bFinalDest) override;
 	virtual void SetupInputComponent() override;
 	virtual void OnPossess(APawn* InPawn) override;
 	virtual void OnUnPossess() override;
@@ -153,4 +173,25 @@ protected:
 	TWeakObjectPtr<APawn> BoundBattlePawn;
 	TWeakObjectPtr<UBattleWeaponComponent> BoundWeaponComponent;
 	FTimerHandle ReloadHUDTimer;
+
+private:
+	void OpenBattleMenu();
+
+	UPROPERTY(Transient)
+	TObjectPtr<UBattleMenuWidget> BattleMenu;
+
+	bool bLeavingBattle = false;
+
+	void BindMatchPhaseHUD();
+	void UnbindMatchPhaseHUD();
+	void BindMatchPhaseGameState(AGameStateBase* GameState);
+	void RefreshMatchPhaseHUD();
+
+	UFUNCTION()
+	void HandleMatchPhaseChanged(EBattleMatchPhase NewPhase);
+
+	TWeakObjectPtr<UWorld> MatchPhaseWorld;
+	TWeakObjectPtr<ABattleGameState> MatchPhaseGameState;
+	FDelegateHandle GameStateSetHandle;
+	FTimerHandle MatchCountdownHUDTimer;
 };

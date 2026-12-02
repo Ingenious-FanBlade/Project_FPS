@@ -3,6 +3,7 @@
 #include "Battle/BattleCharacter.h"
 #include "Battle/BattleGameMode.h"
 #include "Battle/BattleGameState.h"
+#include "Battle/BattlePlayerController.h"
 #include "Battle/BattlePlayerState.h"
 #include "Battle/BattleTypes.h"
 #include "Battle/Components/BattleWeaponComponent.h"
@@ -869,8 +870,23 @@ void ABattleCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out
 	DOREPLIFETIME(ABattleCharacter, bIsSprinting);
 }
 
+void ABattleCharacter::DoJumpStart()
+{
+	const AController* OwningController = GetController();
+	if (OwningController && !OwningController->IsMoveInputIgnored())
+	{
+		Super::DoJumpStart();
+	}
+}
+
 void ABattleCharacter::Input_StartSprint()
 {
+	const ABattlePlayerController* BattleController = Cast<ABattlePlayerController>(GetController());
+	if (BattleController && BattleController->IsBattleMenuBlockingInput())
+	{
+		return;
+	}
+
 	// 客户端只提交意图；是否接受由服务器校验链决定。
 	if (!HasAuthority())
 	{
@@ -906,6 +922,22 @@ void ABattleCharacter::Input_StopSprint()
 	}
 
 	Server_SetSprint_Implementation(false);
+}
+
+void ABattleCharacter::ReleaseLocalBattleInput()
+{
+	if (!IsLocallyControlled())
+	{
+		return;
+	}
+
+	BP_ReleaseLocalBattleInput();
+	StopJumping();
+	ConsumeMovementInputVector();
+	if (bLocalSprintPredicted || bIsSprinting || LastSentSprintIntent == 1)
+	{
+		Input_StopSprint();
+	}
 }
 
 void ABattleCharacter::Server_SetSprint_Implementation(bool bWantsSprint)

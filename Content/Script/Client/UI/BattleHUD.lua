@@ -35,6 +35,8 @@ function M:BP_StopHUDFlow()
     self.PreviewEnabled = false
     self.HitSeconds = 0.0
     self.DamageSeconds = 0.0
+    self.MatchPhasePrompt = nil
+    self:SetMatchPhaseDisplay("")
 end
 
 function M:BP_ReceiveHealthState(current_health, max_health)
@@ -61,6 +63,24 @@ function M:BP_ReceiveReloadState(is_reloading, normalized_progress)
 
     if not self.PreviewEnabled then
         self:SetReloadDisplay(is_reloading, normalized_progress)
+    end
+end
+
+function M:BP_ReceiveMatchPhase(phase, remaining_seconds)
+    local prompt = ""
+    if phase == UE.EBattleMatchPhase.Waiting then
+        prompt = "等待玩家加入"
+    elseif phase == UE.EBattleMatchPhase.Countdown then
+        if remaining_seconds < 0 then
+            prompt = "即将开始"
+        else
+            prompt = string.format("比赛将在 %d 秒后开始", remaining_seconds)
+        end
+    end
+
+    if prompt ~= self.MatchPhasePrompt then
+        self.MatchPhasePrompt = prompt
+        self:SetMatchPhaseDisplay(prompt)
     end
 end
 
