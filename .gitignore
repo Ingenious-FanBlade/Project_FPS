@@ -20,3 +20,8 @@ __pycache__/
 .obsidian/appearance.json
 .obsidian/core-plugins.json
 .obsidian/workspace.json
+
+# 本地 IDE 与生成产物
+*.slnx
+UpgradeLog.htm
+*.ubtplugin.csproj.props

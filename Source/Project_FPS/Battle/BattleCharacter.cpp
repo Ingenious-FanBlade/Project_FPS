@@ -17,6 +17,7 @@
 #include "Project_FPS.h"
 #include "ShooterWeapon.h"
 #include "TimerManager.h"
+#include "Net/UnrealNetwork.h"
 
 ABattleCharacter::ABattleCharacter()
 {
@@ -55,7 +56,7 @@ void ABattleCharacter::BeginPlay()
 		}
 	}
 
-	// 出生装备与初始移动许可只在服务器执行；角色重建（重生）时会再次触发。
+	// 出生装备、初始移动许可与初始血量只在服务器执行；角色重建（重生）时会再次触发。
 	if (HasAuthority())
 	{
 		EquipFromDefinition();
@@ -64,7 +65,53 @@ void ABattleCharacter::BeginPlay()
 
 		// 建立防作弊位移基准，避免出生首帧被误判为瞬移。
 		RecordMovementBaseline();
+
+		// F06-01: 权威生命期状态初始化
+		CurrentHealth = MaxHealth;
+		bIsAlive = true;
 	}
+}
+
+void ABattleCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(ABattleCharacter, CurrentHealth);
+	DOREPLIFETIME(ABattleCharacter, bIsAlive);
+}
+
+void ABattleCharacter::OnRep_CurrentHealth()
+{
+	// TODO(F09): 通知 HUD 更新权威生命值
+}
+
+void ABattleCharacter::ApplyDamageEntry(const FBattleShotResult& ShotResult)
+{
+	// 1. 仅服务器执行
+	if (!HasAuthority()) return;
+
+	// 2. 存活状态前置校验
+	if (!bIsAlive || CurrentHealth <= 0.0f) return;
+
+	// TODO(F06-02): 在此接入 Lua 决策（敌我过滤、重生保护）。
+	// 当前阶段 (F06-01) 仅执行基础扣血。
+
+	// 3. 权威扣血
+	CurrentHealth = FMath::Clamp(CurrentHealth - ShotResult.FinalDamage, 0.0f, MaxHealth);
+
+	UE_LOG(LogTemp, Warning, TEXT("[F06] %s took %.1f damage, HP: %.1f"), *GetName(), ShotResult.FinalDamage, CurrentHealth);
+
+	// 4. 死亡触发
+	if (CurrentHealth <= 0.0f)
+	{
+		bIsAlive = false;
+		HandleDeath(); // F06-03 实现具体逻辑
+	}
+}
+
+void ABattleCharacter::HandleDeath()
+{
+	// TODO(F06-03): 停止角色能力、中断换弹、记录致死来源、广播死亡事件给 F08。
+	UE_LOG(LogTemp, Error, TEXT("[F06] %s has died."), *GetName());
 }
 
 void ABattleCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
@@ -401,10 +448,8 @@ void ABattleCharacter::Server_Fire_Implementation(
 		return;
 	}
 
-	// 6. 存活校验：F06 未实现，占位为存活。
-	// TODO(F06): 改为读取权威存活状态。
-	const bool bIsAlivePlaceholder = true;
-	if (!bIsAlivePlaceholder)
+	// 6. 存活校验：读取 F06 提供的权威状态。
+	if (!bIsAlive)
 	{
 		Reject(EFireRejectReason::Dead);
 		return;
@@ -585,11 +630,11 @@ void ABattleCharacter::PerformAuthoritativeShot(int32 ShotId, const FVector& Vie
 		ShotId, Result.RoundId, *GetNameSafe(HitCharacter), ShooterTeam, VictimTeam,
 		Result.FinalDamage, *Hit.ImpactPoint.ToString(), *Result.HitBoneName.ToString());
 
-	// TODO(F06): 在此调用 F06 的统一伤害提交接口，参数为 Result。
-	//            具体要求：伤害入口负责存活/保护/友军过滤，并只结算一次死亡。
-	UE_LOG(LogTemp, Warning,
-		TEXT("PerformShot ShotId=%d: TODO(F06) damage submission not implemented; no health changed."),
-		ShotId);
+	// F06-01: 提交至统一伤害入口
+	if (Result.Victim)
+	{
+		ApplyDamageEntry(Result);
+	}
 }
 
 //~End F05-03
