@@ -15,6 +15,7 @@ class UBattleWeaponComponent;
 class UBattleWeaponDefinition;
 class UInputAction;
 class UInputComponent;
+struct FBattleShotResult;
 
 /**
  * 正式对战角色（F04／F05 的宿主）。
@@ -25,6 +26,7 @@ class UInputComponent;
  * F05-01 实现：开启复制，出生时（仅服务器）按 UBattleWeaponDefinition 生成武器
  * 并提交权威初始弹药；弹药存于 UBattleWeaponComponent。开火（F05-03）、
  * 射线与伤害（F05-04）、换弹（F05-05）未实现。
+ * F06-01 实现：权威生命、存活状态、统一伤害入口。F06-02/03/04/05 未实现
  */
 UCLASS(config = Game)
 class PROJECT_FPS_API ABattleCharacter : public AProject_FPSCharacter, public IShooterWeaponHolder
@@ -199,6 +201,30 @@ protected:
 
 public:
 
+	//~Begin F06-01 生命与伤害
+
+	/**
+	 * 统一伤害入口。
+	 * 执行端：仅服务器。
+	 * 负责存活校验与权威扣血；敌我过滤与保护机制由 F06-02 接入 Lua 决策。
+	 *
+	 * @param ShotResult 由 F05-04 射线解析后构造的命中结果
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Battle|Health")
+	void ApplyDamageEntry(const FBattleShotResult& ShotResult);
+
+	/** 返回当前生命值（只读）。 */
+	UFUNCTION(BlueprintPure, Category = "Battle|Health")
+	float GetCurrentHealth() const { return CurrentHealth; }
+
+	/** 返回当前是否存活（只读）。 */
+	UFUNCTION(BlueprintPure, Category = "Battle|Health")
+	bool GetIsAlive() const { return bIsAlive; }
+
+	//~End F06-01 生命与伤害
+
+public:
+
 	//~Begin F05-03 权威开火
 
 	/**
@@ -271,6 +297,31 @@ protected:
 
 	/** 最近一次处理开火 RPC 的服务器时间，用于请求限流。 */
 	double LastRpcServerTime = -1.0;
+
+protected:
+
+	//~Begin F06-01 生命与伤害
+
+	/** 当前生命值。服务器权威，通过 RepNotify 同步客户端供 HUD 显示。 */
+	UPROPERTY(ReplicatedUsing = OnRep_CurrentHealth, BlueprintReadOnly, Category = "Battle|Health")
+	float CurrentHealth;
+
+	/** 最大生命值。按设计 01-gameplay.md 设定为 100。 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Battle|Health")
+	float MaxHealth = 100.0f;
+
+	/** 存活状态。服务器权威，供 F05 校验链（Server_Fire 第 6 步）及伤害入口使用。 */
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Battle|Health")
+	bool bIsAlive = true;
+
+	/** 生命周期内处理死亡的占位函数。F06-03 将实现停止角色能力、中断换弹、广播死亡事件。 */
+	void HandleDeath();
+
+	/** 生命值变化回调。F09 将在此刷新 HUD。 */
+	UFUNCTION()
+	void OnRep_CurrentHealth();
+
+	//~End F06-01 生命与伤害
 
 public:
 
