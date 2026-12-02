@@ -47,4 +47,4 @@
 - `git diff --check` 与 `python Build/CI/check_repository.py` 通过。仓库检查使用 Lua 5.4.3，覆盖 101 个文本文件与 3 个 Lua 脚本。
 - Lua 模拟验证通过，覆盖清除连发定时器、按键重新触发、换弹拦截、开火阶段限制和菜单回调。
 - UE 5.8.4 的 `Project_FPSEditor Win64 Development` 在项目原目录完成编译与链接。
-- 双客户端运行由任务负责人按上述步骤验收。
+- 用户确认已完成双客户端验收。
