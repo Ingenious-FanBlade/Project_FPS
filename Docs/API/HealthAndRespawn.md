@@ -40,13 +40,13 @@
 
 ## 5. 人工验收
 
-UE 5.8.4 Editor 构建、仓库检查及 4 项 CI 单测通过。当前射击调用对象问题见[生命与伤害](HealthAndDamage.md#4-对接说明)，修正后可用第 3 步验收命中目标血量。
+用第 3 步验收命中目标的血量显示。服务器伤害入口、角色碰撞配置及运行验证见[生命与伤害](HealthAndDamage.md#4-对接说明)。
 
 1. 用已编译的新版本打开 `Lvl_FirstPerson`。在「世界设置」确认 GameMode Override 使用 `BP_BattleGameMode`、默认 Pawn 为 `BP_BattleCharacter`。在播放下拉菜单选择「新编辑器窗口（PIE）」，玩家数设为 2，网络模式选 `Play As Client`。
 2. 两个客户端都进场后观察左下角。默认角色应各自显示 `100 / 100`。等待开局倒计时结束，顶部提示消失后进入 `InProgress`。若调试时仍停留在等待阶段，可在其中一个窗口通过开发控制台执行 `BattleTestPhase 3`。
 3. 两人相对站立，A 瞄准 B 点射。B 的 HUD 应按服务器实际扣血下降，A 维持原值。继续命中直到 B 显示 `0 / 100`，血条为空。将网络模式切为 `Play As Listen Server` 再测一轮，让远端玩家射中主机角色，确认主机 HUD 也会变化。
 4. 验证 Pawn 切换时，可在 PIE 服务器端通过现有蓝图 `Un Possess`／`Possess` 节点，在两次操作之间保留可观察的间隔。原控制器解绑后应显示 `-- / --`，接管另一有效的 Battle Pawn 后应显示该 Pawn 的血量。若要确认委托没有重复注册，在 `HandleCurrentHealthChanged` 下断点，重复切换后让服务器造成一次实际扣血，检查该角色的单次血量通知只触发一次回调。此项使用临时 PIE 驱动即可。
-5. 双客户端 PIE、Listen Server 画面与 Pawn 切换待实测。独立 Dedicated Server 联调待验证。
+5. 双客户端 PIE 已验证权威血量与存活属性复制。HUD 画面、Listen Server 画面、Pawn 切换和独立 Dedicated Server 联调待验证。
 
 ## 7. 变更记录
 
