@@ -7,6 +7,7 @@
 #include "Project_FPSPlayerController.h"
 #include "BattlePlayerController.generated.h"
 
+class ABattleCharacter;
 class ABattleGameState;
 class AGameStateBase;
 class UBattleHUDWidget;
@@ -125,6 +126,7 @@ protected:
 	virtual void OnPossess(APawn* InPawn) override;
 	virtual void OnUnPossess() override;
 	virtual void OnRep_Pawn() override;
+	virtual void AcknowledgePossession(APawn* P) override;
 
 	/**
 	 * 输入映射上下文与触控控件由父类 AProject_FPSPlayerController 提供
@@ -151,11 +153,14 @@ protected:
 	/** 确保本地玩家创建且仅创建一个 Battle HUD。 */
 	void EnsureBattleHUD();
 
-	/** 将正式 Battle Pawn 的拥有者可见武器状态接入 HUD。 */
+	/** 将当前正式 Battle Pawn 的生命和武器状态接入本地 HUD。 */
 	void RefreshPawnBinding();
 
-	/** 解除旧 Pawn 与武器组件绑定并停止换弹进度刷新。 */
+	/** 解除旧 Pawn 的生命与武器绑定，清除生命显示并停止换弹进度刷新。 */
 	void UnbindFromBattlePawn();
+
+	/** 读取当前绑定角色的权威血量并刷新现有 HUD。 */
+	void HandleCurrentHealthChanged();
 
 	/** 从武器组件读取同一帧完整快照并刷新弹药与换弹显示。 */
 	void HandleWeaponStateChanged();
@@ -170,7 +175,7 @@ protected:
 	UFUNCTION()
 	void HandleBoundPawnDestroyed(AActor* DestroyedActor);
 
-	TWeakObjectPtr<APawn> BoundBattlePawn;
+	TWeakObjectPtr<ABattleCharacter> BoundBattlePawn;
 	TWeakObjectPtr<UBattleWeaponComponent> BoundWeaponComponent;
 	FTimerHandle ReloadHUDTimer;
 
