@@ -1281,11 +1281,12 @@ void ABattleCharacter::DebugTeleport(float Distance)
 
 #if !UE_BUILD_SHIPPING
 
-void ABattleCharacter::DebugTriggerFire()
+void ABattleCharacter::DebugTriggerFire(int32 RoundIdOffset)
 {
-	UE_LOG(LogTemp, Warning, TEXT("DebugTriggerFire: Character called. LocalControlled=%s Authority=%s"),
+	UE_LOG(LogTemp, Warning, TEXT("DebugTriggerFire: Character called. LocalControlled=%s Authority=%s RoundIdOffset=%d"),
 		IsLocallyControlled() ? TEXT("yes") : TEXT("no"),
-		HasAuthority() ? TEXT("yes") : TEXT("no"));
+		HasAuthority() ? TEXT("yes") : TEXT("no"),
+		RoundIdOffset);
 
 	if (!IsLocallyControlled())
 	{
@@ -1307,8 +1308,11 @@ void ABattleCharacter::DebugTriggerFire()
 		return;
 	}
 
-	const int32 ClientRoundId = BattleGameState->GetRoundIdentity().RoundId;
-	UE_LOG(LogTemp, Warning, TEXT("Client RoundId: %d"), ClientRoundId);
+	const int32 ActualRoundId = BattleGameState->GetRoundIdentity().RoundId;
+	// 调试偏移：仅用于验证服务端拒绝旧局请求（StaleRound），默认 0 表示不使用。
+	const int32 ClientRoundId = ActualRoundId + RoundIdOffset;
+	UE_LOG(LogTemp, Warning, TEXT("Client RoundId: %d (actual %d, offset %d)"),
+		ClientRoundId, ActualRoundId, RoundIdOffset);
 
 	// 未同步到有效 RoundId 时不发送请求，避免服务端按 StaleRound 拒绝或产生无意义流量。
 	if (ClientRoundId <= 0)

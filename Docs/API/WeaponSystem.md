@@ -200,11 +200,11 @@
 
 #### 调试命令（仅非 Shipping 构建）
 
-`BattleTestFire [Count]`：`UFUNCTION(Exec)`，位于 **`ABattlePlayerController`**。
+`BattleTestFire [Count] [RoundIdOffset]`：`UFUNCTION(Exec)`，位于 **`ABattlePlayerController`**。
 
 - 位置说明：`Exec` 必须放在 `PlayerController` 上，窗口控制台才会接收；`APawn`／`ACharacter` 不是控制台命令接收者（放在角色上只会回显命令名，不会执行）。
-- 行为：先检查 `IsLocalController()`，再经 `GetPawn<ABattleCharacter>()` 取角色并调用 `ABattleCharacter::DebugTriggerFire()`；`Count` 限制在 `1..32`。
-- `ABattleCharacter::DebugTriggerFire()` 生成递增 `ShotId`、取当前 `RoundId`、`ClientLifeId` 传 `0`，调用 `Server_Fire` 入口。
+- 行为：先检查 `IsLocalController()`，再经 `GetPawn<ABattleCharacter>()` 取角色并调用 `ABattleCharacter::DebugTriggerFire(RoundIdOffset)`；`Count` 限制在 `1..32`。
+- `ABattleCharacter::DebugTriggerFire(RoundIdOffset)` 生成递增 `ShotId`、取当前 `RoundId` 并叠加 `RoundIdOffset`（默认 `0`）、`ClientLifeId` 传 `0`，调用 `Server_Fire` 入口。传 `-1` 用于验证 `StaleRound`。
 - 日志：全程使用 `LogTemp` 的 **`Warning`** 级别，确保控制台可见。关键日志点：
   - `TestFire: PC Called.`（PC 入口）
   - `DebugTriggerFire: Character called.`（角色入口）
@@ -241,6 +241,22 @@
 
 - 射速校验使用 `World->GetTimeSeconds()`（服务器世界时间），与比赛计时基准分离；依据[服务端设计](../Design/03-server.md#7-频率与运行预算)"输入限流与武器射速规则分别负责请求预算和玩法条件，不互相替代"。
 - 拒绝日志使用 `Verbose` 级别，避免高频请求影响性能；不计入玩法统计。
+
+### 7.3.1 验证拒绝上一局请求（StaleRound）
+
+在 M2 地图重载（F08-05）完成前，使用调试命令强制推进回合，再发送携带旧 `RoundId` 的请求。
+
+| 步骤 | 命令 / 操作 | 预期 |
+| --- | --- | --- |
+| 1 | `BattleTestFire 1` | 正常开火，日志 `Client RoundId: N (actual N, offset 0)` 与 `Server expected RoundId: N, got: N` |
+| 2 | `BattleForceNewRound` | 服务器日志 `ForceAdvanceRound: RoundId N -> N+1, phase forced to InProgress.` |
+| 3 | `BattleTestFire 1 -1` | 客户端提交 `RoundId = N`（实际 `N+1` 偏移 -1），服务器拒绝 `reason=StaleRound` |
+| 4 | `BattleTestFire 1` | 恢复正常，日志 `Server expected RoundId: N+1, got: N+1` |
+
+- `BattleTestFire` 的第二个参数 `RoundIdOffset` 默认 `0`；传 `-1` 即稳定复现"客户端仍持有上一局 RoundId"的请求，不依赖复制竞态。
+- 该偏移仅用于调试验证，真实客户端始终从复制的 `ABattleGameState` 读取当前 RoundId。
+- 同一 `StaleRound` 规则同样适用于换弹（`Server_Reload` 第 3 步）。
+- 命令契约见[比赛状态](MatchState.md)第 5.1 节。
 
 ### 7.4 权威扣弹
 
@@ -473,7 +489,9 @@ M1／S3 阶段规则由 C++ 实现。Lua 规则接入点（开火、换弹、伤
 | 2026-11-15 | 新建 F05-01：数据资产、武器组件、角色复制开启、出生装备与权威弹药初始化 | 新增 `UBattleWeaponDefinition`、`UBattleWeaponComponent`；`ABattleCharacter` 新增 `WeaponDefinition`／`WeaponComponent`／`EquipFromDefinition`；无 RPC | C++ 编译与仓库文本检查待执行；双端装备与弹药复制待验证 |
 | 2026-11-15 | 新增 F05-03 权威开火：`Server_Fire` 不可靠 RPC、13 项校验链、权威扣弹、`Multicast_FireEffect` 占位、`PerformAuthoritativeShot` 空实现、`BattleTestFire` 调试命令 | 新增 `Server_Fire`／`Multicast_FireEffect`／`Server_Fire_Validate`；`ConsumeAmmo`／`RecordAcceptedShot`／`ResetFireState`；`ClientLifeId` 参数已固定但暂不校验 | C++ 编译与仓库文本检查待执行；限流、去重、扣弹待 `BattleTestFire` 验证 |
 | 2026-12-03 | 将伤害提交给命中角色，服务器 Battle 胶囊阻挡 Visibility | `Victim` 的类型收窄为 `TObjectPtr<ABattleCharacter>`，RPC 签名及校验链沿用原约定 | UE 5.8.4 Editor 构建及双客户端 PIE 通过，运行结果见[生命与伤害](HealthAndDamage.md#6-变更记录) |
-| 2026-12-03 | 换弹校验链第 6 步存活检查由占位改为读取 F06-01 的 `bIsAlive`，与开火链保持一致 | 无签名变化；换弹请求在角色死亡后同样以 `Dead` 拒绝 | 待编译验证 |
+| 2026-12-03 | 换弹校验链第 6 步存活检查由占位改为读取 F06-01 的 `bIsAlive`，与开火链保持一致 | 无签名变化；换弹请求在角色死亡后同样以 `Dead` 拒绝 | UE 5.8.4 Editor 构建通过；双客户端 PIE 验证开火扣血、死亡后拒绝开火与换弹 |
+| 2026-12-03 | F05-04 与 F06-01 联调完成并验收：服务器射线命中后经 `ApplyDamageEntry` 真实扣血，生命归零后死亡判定生效 | 无接口变化；`FBattleShotResult` 契约与 `ApplyDamageEntry` 签名沿用既有约定 | UE 5.8.4 Editor 构建及双客户端 PIE 通过；开火、扣血、死亡与拒绝路径均已观察 |
+| 2026-12-03 | M2 F05-03 完善"拒绝上一局请求"验证：新增 `BattleForceNewRound` 强制推进回合，`BattleTestFire` 增加 `RoundIdOffset` 参数以稳定复现 `StaleRound` | `BattleTestFire(int32 Count = 1, int32 RoundIdOffset = 0)`；`DebugTriggerFire(int32 RoundIdOffset = 0)`；新增 `BattleForceNewRound`／`Server_BattleForceNewRound`。默认行为不变 | 待编译与 PIE 验证 |
 | 2026-11-15 | 新增 F05-04 服务器权威射线与命中解析：`GetServerShotOrigin`／`GetServerShotDirection`、`ECC_Visibility` 单线检测、`FBattleShotResult` 参数准备、F06 伤害提交占位；`FBattleShotResult` 定义于 `BattleTypes.h` | 新增 `FBattleShotResult`（跨 F05／F06 契约，未复制）；`ABattleCharacter` 新增两个 protected 查询函数；`PerformAuthoritativeShot` 由空实现变为射线实现；RPC 签名与校验链不变 | C++ 编译与仓库文本检查待执行；命中日志待验证 |
 | 2026-11-15 | 新增 F05-05 换弹与中断：`Server_Reload` 可靠 RPC、10 项校验链、TimerManager 计时、换满为止的弹药转移、`InterruptReload`、`Multicast_ReloadEffect`、`BattleTestReload` 调试命令；`ConsumeAmmo` 增加换弹期防御 | 新增 `Server_Reload`／`Multicast_ReloadEffect`／`Server_Reload_Validate`／`InterruptReload`；组件新增 `BeginReload`／`CompleteReload`／`CancelReload`／`RecordAcceptedReload`／`GetLastAcceptedReloadId`；拒绝原因码追加三项；开火链未改动 | C++ 编译与仓库文本检查待执行；换弹与中断待 `BattleTestReload` 验证 |
 | 2026-11-24 | F04-04 在开火校验链第 11 步新增冲刺互斥（射速后、去重前），拒绝码 `Sprinting`；校验链由 13 项扩为 14 项 | 新增拒绝原因 `Sprinting`；开火链新增一步，其余顺序不变；冲刺契约见 [CharacterMovement.md](CharacterMovement.md) | C++ 编译与仓库文本检查待执行；冲刺中开火拒绝待验证 |

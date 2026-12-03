@@ -3,6 +3,7 @@
 #include "Battle/BattlePlayerController.h"
 
 #include "Battle/BattleCharacter.h"
+#include "Battle/BattleGameMode.h"
 #include "Battle/BattleGameState.h"
 #include "Battle/BattleTypes.h"
 #include "Battle/Components/BattleWeaponComponent.h"
@@ -321,10 +322,10 @@ void ABattlePlayerController::HUDPreviewState(int32 StateIndex)
 	}
 }
 
-void ABattlePlayerController::BattleTestFire(int32 Count)
+void ABattlePlayerController::BattleTestFire(int32 Count, int32 RoundIdOffset)
 {
-	UE_LOG(LogTemp, Warning, TEXT("TestFire: PC Called. Count=%d LocalController=%s"),
-		Count, IsLocalController() ? TEXT("yes") : TEXT("no"));
+	UE_LOG(LogTemp, Warning, TEXT("TestFire: PC Called. Count=%d RoundIdOffset=%d LocalController=%s"),
+		Count, RoundIdOffset, IsLocalController() ? TEXT("yes") : TEXT("no"));
 
 	// 只有本地客户端窗口的命令才有意义；服务器窗口不发送开火请求。
 	if (!IsLocalController())
@@ -343,7 +344,7 @@ void ABattlePlayerController::BattleTestFire(int32 Count)
 	const int32 SafeCount = FMath::Clamp(Count, 1, 32);
 	for (int32 Index = 0; Index < SafeCount; ++Index)
 	{
-		BattleCharacter->DebugTriggerFire();
+		BattleCharacter->DebugTriggerFire(RoundIdOffset);
 	}
 }
 
@@ -444,6 +445,44 @@ void ABattlePlayerController::Server_BattleTestPhase_Implementation(int32 PhaseV
 
 	UE_LOG(LogTemp, Warning, TEXT("TestPhase: server set phase -> %s."),
 		*PhaseEnum->GetNameStringByValue(PhaseValue));
+}
+
+void ABattlePlayerController::BattleForceNewRound()
+{
+	UE_LOG(LogTemp, Warning, TEXT("ForceNewRound: PC Called. Authority=%s LocalController=%s"),
+		HasAuthority() ? TEXT("yes") : TEXT("no"),
+		IsLocalController() ? TEXT("yes") : TEXT("no"));
+
+	if (HasAuthority())
+	{
+		Server_BattleForceNewRound_Implementation();
+	}
+	else if (IsLocalController())
+	{
+		Server_BattleForceNewRound();
+		UE_LOG(LogTemp, Warning, TEXT("ForceNewRound: forwarded to server via RPC."));
+	}
+	else
+	{
+		UE_LOG(LogTemp, Warning, TEXT("ForceNewRound: not a local controller, aborting."));
+	}
+}
+
+void ABattlePlayerController::Server_BattleForceNewRound_Implementation()
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	ABattleGameMode* BattleGameMode = GetWorld() ? GetWorld()->GetAuthGameMode<ABattleGameMode>() : nullptr;
+	if (!BattleGameMode)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("ForceNewRound: ABattleGameMode not available."));
+		return;
+	}
+
+	BattleGameMode->ForceAdvanceRound();
 }
 
 void ABattlePlayerController::EnsureBattleHUD()

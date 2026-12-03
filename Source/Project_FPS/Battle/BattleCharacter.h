@@ -396,7 +396,8 @@ public:
 	 * 仅供 ABattlePlayerController::BattleTestFire 调用；实现仅在非 Shipping
 	 * 构建中提供（见 BattleCharacter.cpp）。Shipping 构建中调用会链接失败。
 	 */
-	void DebugTriggerFire();
+	/** 本地调试：由拥有者客户端触发一次开火请求。RoundIdOffset 用于复现旧局请求。 */
+	void DebugTriggerFire(int32 RoundIdOffset = 0);
 
 	/** 本地调试：由拥有者客户端触发一次换弹请求，走完整 Server_Reload 校验链。 */
 	void DebugTriggerReload();
