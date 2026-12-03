@@ -22,21 +22,34 @@
 
 `EBattleMatchPhase`（`BattleTypes.h`），声明于 `UENUM(BlueprintType)`。
 
-| 取值 | 数值 | M1 使用 | 含义 | 可移动 | 可攻击 | 可重生 |
-| --- | --- | --- | --- | --- | --- | --- |
-| `None` | 0 | 初始值 | 未初始化或没有有效对局 | 否 | 否 | 否 |
-| `Waiting` | 1 | 是 | 等待名单就绪 | **是** | 否 | 否 |
-| `Countdown` | 2 | 是 | 开局倒计时 | 否 | 否 | 否 |
-| `InProgress` | 3 | 是 | 对局中 | 是 | 是 | 是 |
-| `Ended` | 4 | 否（M2 预留） | 结算中 | 否 | 否 | 否 |
-| `Aborted` | 5 | 否（M2 预留） | 对局中止 | 否 | 否 | 否 |
-| `Resetting` | 6 | 否（M2 预留） | 清场与重置 | 否 | 否 | 否 |
+| 取值 | 数值 | 含义 | 可移动 | 可冲刺 | 可攻击 | 可换弹 | 可重生 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `None` | 0 | 未初始化或没有有效对局 | 否 | 否 | 否 | 否 | 否 |
+| `Waiting` | 1 | 等待名单就绪 | **是** | **是** | 否 | 否 | 否 |
+| `Countdown` | 2 | 开局倒计时 | 否 | 否 | 否 | 否 | 否 |
+| `InProgress` | 3 | 对局中 | 是 | 是 | 是 | 是 | 是 |
+| `Ended` | 4 | 结算中 | 否 | 否 | 否 | 否 | 否 |
+| `Aborted` | 5 | 对局中止 | 否 | 否 | 否 | 否 | 否 |
+| `Resetting` | 6 | 清场与重置 | 否 | 否 | 否 | 否 | 否 |
+
+### 2.1 权限矩阵的接口归属
+
+| 列 | 判定函数 | 说明 |
+| --- | --- | --- |
+| 可移动 | `ABattleGameMode::CanMove` | `Waiting`、`InProgress` 为真 |
+| 可冲刺 | 同 `CanMove` | 冲刺跟随移动许可，不单独判定 |
+| 可攻击 | `ABattleGameMode::CanAttack` | 仅 `InProgress` 为真 |
+| 可换弹 | `ABattleGameMode::CanReload` | 仅 `InProgress` 为真；与 `CanAttack` 取值相同但为独立契约 |
+| 可重生 | `ABattleGameMode::CanRespawn` | 仅 `InProgress` 为真；实际重生时机由 F06-04 决定 |
+
+所有判定函数**仅服务器使用**，且**只判断阶段**；存活、生命期、弹药与换弹状态由 F05／F06 各自叠加检查。
 
 约束：
 
 - 枚举值一经发布不得插入、删除或调整顺序，否则复制序列化与旧客户端不一致。
-- `Waiting` 允许移动与观察、禁止攻击与重生，依据[玩法设计第 3 节](../Design/01-gameplay.md#3-角色与操作)「死亡或比赛未开始时禁止攻击」。
+- `Waiting` 允许移动、冲刺与观察，禁止攻击与重生，依据[玩法设计第 3 节](../Design/01-gameplay.md#3-角色与操作)「死亡或比赛未开始时禁止攻击」。
 - 阶段只由 `ABattleGameMode` 在服务器推进，客户端不得自行推进。
+- 角色侧以**权限差分**响应阶段变化：只要"之前允许移动或攻击、现在不允许"，就执行一次清理（中断换弹、取消冲刺、禁用移动与输入）。这覆盖了 `Waiting → Countdown` 这类不经过 `InProgress` 的转换。详见[角色移动与行为限制](CharacterMovement.md)。
 
 ## 3. 对局标识
 
@@ -108,12 +121,13 @@
 | 接口 | 执行端 | 语义 |
 | --- | --- | --- |
 | `CanAttack(const ABattlePlayerState*) const` | **仅服务器** | 阶段为 `InProgress` 时返回 true；**只判断阶段**，存活、生命期与弹药由 F05-03／F06 叠加 |
+| `CanReload(const ABattlePlayerState*) const` | **仅服务器** | 阶段为 `InProgress` 时返回 true；独立契约，换弹时机的设计调整只改此处 |
 | `CanRespawn(const ABattlePlayerState*) const` | **仅服务器** | 阶段为 `InProgress` 时返回 true；**只判断阶段**，重生计时与出生点由 F06-04 负责 |
-| `CanMove(const ABattlePlayerState*) const` | **仅服务器** | `Waiting` 与 `InProgress` 返回 true，其余为 false |
+| `CanMove(const ABattlePlayerState*) const` | **仅服务器** | `Waiting` 与 `InProgress` 返回 true，其余为 false；冲刺跟随此许可 |
 | `GetRoundIdentity() : FBattleRoundIdentity` | 两端 | 转发 GameState 的值 |
 | `GetMatchPhase() : EBattleMatchPhase` | 两端 | 转发 GameState 的值 |
 
-当前实现中三个 `Can*` 查询不读取 `InPlayerState`（S1 无队伍与存活信息），参数保留供 M2 加入队伍、阶段与空队判断后使用；签名不得改动。
+当前实现中四个 `Can*` 查询不读取 `InPlayerState`（尚无队伍与存活信息相关的阶段规则），参数保留供后续加入队伍与空队判断后使用；签名不得改动。四个函数均以显式 `switch` 覆盖全部阶段枚举值，新增阶段时必须同步更新。
 
 ### 阶段推进（服务器内部）
 
@@ -206,3 +220,4 @@ StartCountdownSeconds=5.000000
 | 2026-12-03 | M2 阶段清理联动：阶段离开 `InProgress` 时角色主动中断换弹、取消冲刺、禁用移动与输入；开火与换弹在非 `InProgress` 阶段以 `PhaseDenied` 拒绝 | 本模块 API 与复制字段不变；新增 `BattleTestPhase` 调试命令用于阶段切换自测（任意窗口，客户端经 `Server_BattleTestPhase` 转发）。清理契约见[角色移动与行为限制](CharacterMovement.md) | UE 5.8.4 Editor 构建通过；`BattleTestPhase` 切换后在客户端观察到 `PhaseDenied` 与换弹中断日志 |
 | 2026-12-03 | F05-04 与 F06-01 联调验收：服务器射线命中后真实扣血、生命归零触发死亡 | 本模块无改动；死亡后的开火与换弹拒绝依赖本模块 `CanAttack` 与角色的 `bIsAlive` | 双客户端 PIE 通过 |
 | 2026-12-03 | 新增调试入口 `ForceAdvanceRound` / `BattleForceNewRound`，用于在 F08-05 完成前验证拒绝上一局请求 | 新增 `ABattleGameMode::ForceAdvanceRound`、`ABattlePlayerController::BattleForceNewRound`（Exec）与 `Server_BattleForceNewRound`（Reliable Server RPC）；既有契约不变 | 待编译与 PIE 验证 `StaleRound` 拦截 |
+| 2026-12-03 | F04-04 细化阶段权限矩阵：新增 `CanReload`；四个 `Can*` 改为显式 `switch` 覆盖全部阶段；补充"可冲刺"列与接口归属表 | 新增 `ABattleGameMode::CanReload`（`BlueprintCallable`，仅服务器使用）；`CanMove`／`CanAttack` 取值不变，实现改为穷尽枚举；换弹链改用 `CanReload` | 待编译与 PIE 验证各阶段权限 |

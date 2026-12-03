@@ -74,14 +74,19 @@
 
 ## 4. 移动能力门控
 
-依据 `ABattleGameMode::CanMove`：
+依据 `ABattleGameMode::CanMove`。完整阶段权限矩阵（含攻击、换弹、重生）的权威定义见[比赛状态第 2 节](MatchState.md#2-比赛阶段枚举)。
 
 | 阶段 | 可移动 | 冲刺 |
 | --- | --- | --- |
+| `None` | 否 | 拒绝 |
 | `Waiting` | 是 | 允许 |
 | `Countdown` | 否 | 拒绝 |
 | `InProgress` | 是 | 允许 |
-| `Ended`／`Aborted`／`Resetting`（M2） | 否 | 拒绝 |
+| `Ended` | 否 | 拒绝 |
+| `Aborted` | 否 | 拒绝 |
+| `Resetting` | 否 | 拒绝 |
+
+冲刺跟随 `CanMove`，不单独判定。
 
 服务器行为：
 
@@ -174,7 +179,9 @@
 
 ### 8.1 触发与流程
 
-`ABattleCharacter` 订阅 `ABattleGameState::OnMatchPhaseChanged`（`BeginPlay` 订阅、`EndPlay` 解绑）。当记录的上一次阶段为 `InProgress`、新阶段不是 `InProgress` 时执行清理。
+`ABattleCharacter` 订阅 `ABattleGameState::OnMatchPhaseChanged`（`BeginPlay` 订阅、`EndPlay` 解绑）。
+
+采用**权限差分判断**：比较新旧阶段是否允许"移动或攻击"（`PhaseAllowsMoveOrAttack`，与 `CanMove`／`CanAttack` 矩阵一致）。只要**之前允许、现在不允许**，就执行一次清理。这覆盖了所有会收紧权限的转换，包括 `Waiting → Countdown` 这类不经过 `InProgress` 的路径。
 
 | 步骤 | 动作 | 执行端 |
 | --- | --- | --- |
@@ -195,7 +202,7 @@
 
 | 层 | 实现 | 权威性 |
 | --- | --- | --- |
-| 服务端权威 | `DisableMovement()` + 开火／换弹的 `CanAttack` 拒绝 | 真正的限制 |
+| 服务端权威 | `DisableMovement()` + 开火／换弹的 `CanAttack`／`CanReload` 拒绝 | 真正的限制 |
 | 客户端表现 | 客户端在阶段回调中同样调用 `DisableInput` | 仅表现，可被改客户端绕过 |
 
 依据[总览 F04-04](../Design/00-overview.md#63-可认领的功能与模块清单)「不能只依赖客户端禁用输入」。
@@ -243,7 +250,7 @@
 | 双端速度同步与阶段门控 | 待验证 |
 | 防作弊拉回与日志 | 待验证（`BattleTestTeleport`） |
 | 冲刺预测与拒绝回滚 | 待验证 |
-| 阶段离开 `InProgress` 的清理（换弹中断、冲刺复位、移动与输入禁用） | 待验证（`BattleTestPhase`） |
+| 阶段权限丢失的清理（换弹中断、冲刺复位、移动与输入禁用） | 待验证（`BattleTestPhase`） |
 
 ## 11. 变更记录
 
@@ -254,6 +261,7 @@
 | 2026-11-24 | 新建 F04-04：冲刺复制状态、可靠冲刺 RPC、服务器权威速度、阶段移动门控、冲刺与开火互斥 | 新增 `bIsSprinting`（复制）、`Server_SetSprint`、`IsSprinting`、`ApplySprintSpeed`、`UpdateMovementPermission`；开火校验链新增第 11 步与拒绝码 `Sprinting` | C++ 编译与仓库文本检查待执行；双端同步与门控待验证 |
 | 2026-11-24 | 新增 F04-02：网络参数显式化、服务端水平位移校验与拉回、冲刺本地预测与去抖、`Client_SetSprintRejected` 拒绝回滚、`BattleTestTeleport` 调试命令 | 新增 `Client_SetSprintRejected`（Reliable Client RPC）、`Tick` 防作弊校验、`RecordMovementBaseline`、`BattleTestTeleport`；`ApplySprintSpeed` 区分本地预测与权威值；冲刺 RPC 发送增加意图去抖 | C++ 编译与仓库文本检查待执行；防作弊拉回与预测回滚待验证 |
 | 2026-11-24 | 修正：`BattleTestTeleport` 执行条件放宽为仅 `IsLocallyControlled()`（允许 Listen Server 主机自检）；网络更新频率改用 `SetNetUpdateFrequency`／`SetMinNetUpdateFrequency` 消除 C4996 | 调试命令的宿主范围扩大，服务端校验逻辑不变；网络参数取值不变 | 待编译与联机验证 |
+| 2026-12-03 | F04-04 细化阶段权限矩阵：新增 `CanReload` 独立许可；阶段清理改为权限差分判断，修复 `Waiting → Countdown` 不触发清理的盲区 | `HandlePhaseExitActive` 更名为 `HandlePhasePermissionLost(PreviousPhase, NewPhase)`；新增 `PhaseAllowsMoveOrAttack`；切换换弹链到 `CanReload`；移动与冲刺取值不变 | 待编译与 PIE 验证各阶段权限 |
 | 2026-11-28 | 新增 M2 阶段清理：离开 `InProgress` 时中断换弹、取消冲刺、禁用移动与输入；新增 `UpdateInputPermission`；新增 `BattleTestPhase` 调试命令 | 新增 `HandlePhaseExitActive`、`UpdateInputPermission`、`LastKnownPhase`、`BattleTestPhase`；既有 RPC 与校验链不变 | C++ 编译与仓库文本检查待执行；阶段清理待 `BattleTestPhase` 验证 |
 | 2026-11-28 | 修正：`BattleTestPhase` 改为任意窗口可用（客户端经 `Server_BattleTestPhase` 可靠 RPC 转发）；防作弊容差放宽为倍率 `1.5`、基础 `10.0` cm，并新增 `MovementRevertExcessThresholdCms=50.0` 抖动忽略阈值 | 新增 `Server_BattleTestPhase`（Reliable Server RPC）与 `MovementRevertExcessThresholdCms` 配置项；校验公式语义不变，阈值调整；`MovementSpeedToleranceRatio` 1.05→1.5、`MovementToleranceCms` 2.0→10.0 | C++ 编译与仓库文本检查待执行；正常移动不再误杀、瞬移仍被拉回待验证 |
 | 2026-11-29 | Battle 旧启动入口使用角色蓝图，修正第一人称组件类型并补齐网格和动画配置 | 移动与输入对外契约不变；第一人称摄像机能在独立游戏进程解析 `head` 挂接点 | UE 5.8.3 Editor 编译通过，独立进程确认角色蓝图、网格、动画类与摄像机挂接；双端 PIE 和渲染画面待验证 |

@@ -116,8 +116,11 @@ protected:
 	/** 上一次已知的比赛阶段，用于识别“离开 InProgress”。 */
 	EBattleMatchPhase LastKnownPhase = EBattleMatchPhase::None;
 
-	/** 阶段离开 InProgress 时执行清理：中断换弹、取消冲刺、禁用移动与输入。执行端：仅服务器。 */
-	void HandlePhaseExitActive(EBattleMatchPhase NewPhase);
+	/** 阶段权限丢失时执行清理：中断换弹、取消冲刺、禁用移动与输入。执行端：仅服务器权威部分。 */
+	void HandlePhasePermissionLost(EBattleMatchPhase PreviousPhase, EBattleMatchPhase NewPhase);
+
+	/** 返回该阶段是否允许移动或攻击，用于识别权限丢失。与 GameMode 权限矩阵保持一致。 */
+	static bool PhaseAllowsMoveOrAttack(EBattleMatchPhase Phase);
 
 	/** 依据当前阶段设置或恢复输入可用状态。执行端：仅服务器（对拥有者客户端生效）。 */
 	void UpdateInputPermission();

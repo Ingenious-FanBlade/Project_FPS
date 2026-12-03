@@ -732,8 +732,8 @@ void ABattleCharacter::Server_Reload_Implementation(int32 ClientRoundId, int32 C
 	// TODO(F06): 生成 LifeId 后比对 ClientLifeId 与当前生命期。
 	(void)ClientLifeId;
 
-	// 5. 阶段校验：复用与开火相同的阶段许可。
-	if (!BattleGameMode->CanAttack(BattlePlayerState))
+	// 5. 阶段校验：使用换弹专用许可（与开火许可分离，见阶段权限矩阵）。
+	if (!BattleGameMode->CanReload(BattlePlayerState))
 	{
 		Reject(EFireRejectReason::PhaseDenied);
 		return;
@@ -1027,14 +1027,16 @@ void ABattleCharacter::ApplySprintSpeed()
 
 void ABattleCharacter::HandleMatchPhaseChanged(EBattleMatchPhase NewPhase)
 {
-	// 识别“离开 InProgress”：结算、中止、重置等阶段都走同一套清理。
-	// 两端都执行表现层清理；权威清理只在服务器执行。
-	const bool bLeftActive = (LastKnownPhase == EBattleMatchPhase::InProgress)
-		&& (NewPhase != EBattleMatchPhase::InProgress);
+	// 基于阶段权限矩阵做差分判断：
+	// 只要“之前允许移动/攻击、现在不允许”，就执行一次完整清理。
+	// 这样 Waiting -> Countdown 这类不经过 InProgress 的转换也能被覆盖。
+	const bool bHadMoveOrAttack = PhaseAllowsMoveOrAttack(LastKnownPhase);
+	const bool bHasMoveOrAttack = PhaseAllowsMoveOrAttack(NewPhase);
+	const bool bLostPermission = bHadMoveOrAttack && !bHasMoveOrAttack;
 
-	if (bLeftActive)
+	if (bLostPermission)
 	{
-		HandlePhaseExitActive(NewPhase);
+		HandlePhasePermissionLost(LastKnownPhase, NewPhase);
 	}
 
 	// 两端都更新本地表现；权威的移动禁用只在服务器执行。
@@ -1049,10 +1051,33 @@ void ABattleCharacter::HandleMatchPhaseChanged(EBattleMatchPhase NewPhase)
 	LastKnownPhase = NewPhase;
 }
 
-void ABattleCharacter::HandlePhaseExitActive(EBattleMatchPhase NewPhase)
+bool ABattleCharacter::PhaseAllowsMoveOrAttack(EBattleMatchPhase Phase)
 {
-	UE_LOG(LogTemp, Warning, TEXT("%s: match phase InProgress -> %s; cleaning up."),
-		*GetName(), *StaticEnum<EBattleMatchPhase>()->GetNameStringByValue(static_cast<int64>(NewPhase)));
+	// 与 ABattleGameMode::CanMove / CanAttack 的矩阵保持一致。
+	// 仅用于识别权限丢失，不参与实际许可判定。
+	switch (Phase)
+	{
+	case EBattleMatchPhase::Waiting:
+	case EBattleMatchPhase::InProgress:
+		return true;
+
+	case EBattleMatchPhase::None:
+	case EBattleMatchPhase::Countdown:
+	case EBattleMatchPhase::Ended:
+	case EBattleMatchPhase::Aborted:
+	case EBattleMatchPhase::Resetting:
+	default:
+		return false;
+	}
+}
+
+void ABattleCharacter::HandlePhasePermissionLost(EBattleMatchPhase PreviousPhase, EBattleMatchPhase NewPhase)
+{
+	const UEnum* PhaseEnum = StaticEnum<EBattleMatchPhase>();
+	UE_LOG(LogTemp, Warning, TEXT("%s: match phase %s -> %s; cleaning up."),
+		*GetName(),
+		PhaseEnum ? *PhaseEnum->GetNameStringByValue(static_cast<int64>(PreviousPhase)) : TEXT("?"),
+		PhaseEnum ? *PhaseEnum->GetNameStringByValue(static_cast<int64>(NewPhase)) : TEXT("?"));
 
 	// 1. 中断换弹：清计时器、清换弹状态，不落弹药（沿用 F05-05 原子性）。
 	if (HasAuthority())
