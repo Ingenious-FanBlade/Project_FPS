@@ -739,10 +739,8 @@ void ABattleCharacter::Server_Reload_Implementation(int32 ClientRoundId, int32 C
 		return;
 	}
 
-	// 6. 存活校验：F06 未实现，占位为存活。
-	// TODO(F06): 改为读取权威存活状态。
-	const bool bIsAlivePlaceholder = true;
-	if (!bIsAlivePlaceholder)
+	// 6. 存活校验：读取 F06 提供的权威状态。
+	if (!bIsAlive)
 	{
 		Reject(EFireRejectReason::Dead);
 		return;

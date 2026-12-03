@@ -371,7 +371,7 @@
 | 3 | RoundId | `ClientRoundId == GameState.RoundId` | `StaleRound` |
 | 4 | LifeId | **待 F06 启用**，当前跳过 | — |
 | 5 | 阶段 | `ABattleGameMode::CanAttack(PlayerState)` | `PhaseDenied` |
-| 6 | 存活 | 占位为存活（F06 未实现） | `Dead`（不可达） |
+| 6 | 存活 | 读取 F06-01 的权威 `bIsAlive` | `Dead` |
 | 7 | 武器可用 | `WeaponComponent` 与当前武器有效 | `NoWeapon` |
 | 8 | 已在换弹 | `IsReloading()` 为真 | `AlreadyReloading` |
 | 9 | 弹匣已满 | `MagazineAmmo >= MagazineSize` | `MagazineFull` |
@@ -473,6 +473,7 @@ M1／S3 阶段规则由 C++ 实现。Lua 规则接入点（开火、换弹、伤
 | 2026-11-15 | 新建 F05-01：数据资产、武器组件、角色复制开启、出生装备与权威弹药初始化 | 新增 `UBattleWeaponDefinition`、`UBattleWeaponComponent`；`ABattleCharacter` 新增 `WeaponDefinition`／`WeaponComponent`／`EquipFromDefinition`；无 RPC | C++ 编译与仓库文本检查待执行；双端装备与弹药复制待验证 |
 | 2026-11-15 | 新增 F05-03 权威开火：`Server_Fire` 不可靠 RPC、13 项校验链、权威扣弹、`Multicast_FireEffect` 占位、`PerformAuthoritativeShot` 空实现、`BattleTestFire` 调试命令 | 新增 `Server_Fire`／`Multicast_FireEffect`／`Server_Fire_Validate`；`ConsumeAmmo`／`RecordAcceptedShot`／`ResetFireState`；`ClientLifeId` 参数已固定但暂不校验 | C++ 编译与仓库文本检查待执行；限流、去重、扣弹待 `BattleTestFire` 验证 |
 | 2026-12-03 | 将伤害提交给命中角色，服务器 Battle 胶囊阻挡 Visibility | `Victim` 的类型收窄为 `TObjectPtr<ABattleCharacter>`，RPC 签名及校验链沿用原约定 | UE 5.8.4 Editor 构建及双客户端 PIE 通过，运行结果见[生命与伤害](HealthAndDamage.md#6-变更记录) |
+| 2026-12-03 | 换弹校验链第 6 步存活检查由占位改为读取 F06-01 的 `bIsAlive`，与开火链保持一致 | 无签名变化；换弹请求在角色死亡后同样以 `Dead` 拒绝 | 待编译验证 |
 | 2026-11-15 | 新增 F05-04 服务器权威射线与命中解析：`GetServerShotOrigin`／`GetServerShotDirection`、`ECC_Visibility` 单线检测、`FBattleShotResult` 参数准备、F06 伤害提交占位；`FBattleShotResult` 定义于 `BattleTypes.h` | 新增 `FBattleShotResult`（跨 F05／F06 契约，未复制）；`ABattleCharacter` 新增两个 protected 查询函数；`PerformAuthoritativeShot` 由空实现变为射线实现；RPC 签名与校验链不变 | C++ 编译与仓库文本检查待执行；命中日志待验证 |
 | 2026-11-15 | 新增 F05-05 换弹与中断：`Server_Reload` 可靠 RPC、10 项校验链、TimerManager 计时、换满为止的弹药转移、`InterruptReload`、`Multicast_ReloadEffect`、`BattleTestReload` 调试命令；`ConsumeAmmo` 增加换弹期防御 | 新增 `Server_Reload`／`Multicast_ReloadEffect`／`Server_Reload_Validate`／`InterruptReload`；组件新增 `BeginReload`／`CompleteReload`／`CancelReload`／`RecordAcceptedReload`／`GetLastAcceptedReloadId`；拒绝原因码追加三项；开火链未改动 | C++ 编译与仓库文本检查待执行；换弹与中断待 `BattleTestReload` 验证 |
 | 2026-11-24 | F04-04 在开火校验链第 11 步新增冲刺互斥（射速后、去重前），拒绝码 `Sprinting`；校验链由 13 项扩为 14 项 | 新增拒绝原因 `Sprinting`；开火链新增一步，其余顺序不变；冲刺契约见 [CharacterMovement.md](CharacterMovement.md) | C++ 编译与仓库文本检查待执行；冲刺中开火拒绝待验证 |
