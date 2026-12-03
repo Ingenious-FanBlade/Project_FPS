@@ -224,6 +224,12 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Battle|Health")
 	float GetCurrentHealth() const { return CurrentHealth; }
 
+	/** 最大生命值来自角色类默认配置。 */
+	float GetMaxHealth() const { return MaxHealth; }
+
+	/** 权威血量已写入或复制到本端。订阅方可重新读取当前生命值。 */
+	FSimpleMulticastDelegate OnCurrentHealthChanged;
+
 	/** 返回当前是否存活（只读）。 */
 	UFUNCTION(BlueprintPure, Category = "Battle|Health")
 	bool GetIsAlive() const { return bIsAlive; }
@@ -309,9 +315,9 @@ protected:
 
 	//~Begin F06-01 生命与伤害
 
-	/** 当前生命值。服务器权威，通过 RepNotify 同步客户端供 HUD 显示。 */
+	/** 当前生命值。-1 表示尚无权威快照，0 表示有效零血。 */
 	UPROPERTY(ReplicatedUsing = OnRep_CurrentHealth, BlueprintReadOnly, Category = "Battle|Health")
-	float CurrentHealth;
+	float CurrentHealth = -1.0f;
 
 	/** 最大生命值。按设计 01-gameplay.md 设定为 100。 */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Battle|Health")
@@ -324,7 +330,7 @@ protected:
 	/** 生命周期内处理死亡的占位函数。F06-03 将实现停止角色能力、中断换弹、广播死亡事件。 */
 	void HandleDeath();
 
-	/** 生命值变化回调。F09 将在此刷新 HUD。 */
+	/** 客户端收到权威血量后通知本地订阅方。 */
 	UFUNCTION()
 	void OnRep_CurrentHealth();
 

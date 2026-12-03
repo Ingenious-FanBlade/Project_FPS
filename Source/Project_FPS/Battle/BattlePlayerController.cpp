@@ -45,8 +45,6 @@ void ABattlePlayerController::BeginPlay()
 	}
 	RefreshPawnBinding();
 	BindMatchPhaseHUD();
-
-	// 不在此处写入生命值：模板角色的比例式生命是伪数据，权威生命由 F06 提供。
 }
 
 void ABattlePlayerController::EndPlay(EEndPlayReason::Type EndPlayReason)
@@ -105,6 +103,12 @@ void ABattlePlayerController::OnUnPossess()
 void ABattlePlayerController::OnRep_Pawn()
 {
 	Super::OnRep_Pawn();
+	RefreshPawnBinding();
+}
+
+void ABattlePlayerController::AcknowledgePossession(APawn* P)
+{
+	Super::AcknowledgePossession(P);
 	RefreshPawnBinding();
 }
 
@@ -453,6 +457,7 @@ void ABattlePlayerController::EnsureBattleHUD()
 	if (BattleHUD)
 	{
 		BattleHUD->AddToPlayerScreen(10);
+		HandleCurrentHealthChanged();
 	}
 	else
 	{
@@ -545,31 +550,28 @@ void ABattlePlayerController::RefreshPawnBinding()
 		return;
 	}
 
-	APawn* CurrentPawn = GetPawn();
-	ABattleCharacter* BattleCharacter = Cast<ABattleCharacter>(CurrentPawn);
-	UBattleWeaponComponent* WeaponComponent = BattleCharacter ? BattleCharacter->GetWeaponComponent() : nullptr;
-	if (BoundBattlePawn.Get() == CurrentPawn && BoundWeaponComponent.Get() == WeaponComponent)
+	ABattleCharacter* BattleCharacter = GetPawn<ABattleCharacter>();
+	UBattleWeaponComponent* WeaponComponent = IsValid(BattleCharacter) ? BattleCharacter->GetWeaponComponent() : nullptr;
+	if (BoundBattlePawn.Get() != BattleCharacter || BoundWeaponComponent.Get() != WeaponComponent)
 	{
-		HandleWeaponStateChanged();
-		return;
+		UnbindFromBattlePawn();
+		ResetBattleHUDCombatFeedback();
+
+		if (IsValid(BattleCharacter))
+		{
+			BoundBattlePawn = BattleCharacter;
+			BattleCharacter->OnDestroyed.AddUniqueDynamic(this, &ABattlePlayerController::HandleBoundPawnDestroyed);
+			BattleCharacter->OnCurrentHealthChanged.AddUObject(this, &ABattlePlayerController::HandleCurrentHealthChanged);
+		}
+		if (IsValid(WeaponComponent))
+		{
+			BoundWeaponComponent = WeaponComponent;
+			WeaponComponent->OnWeaponStateChanged.AddUObject(this, &ABattlePlayerController::HandleWeaponStateChanged);
+		}
 	}
-
-	UnbindFromBattlePawn();
-	ResetBattleHUDCombatFeedback();
-
-	if (!IsValid(CurrentPawn) || !IsValid(WeaponComponent))
-	{
-		UpdateBattleHUDAmmo(0, 0);
-		UpdateBattleHUDReload(false, 0.0f);
-		return;
-	}
-
-	BoundBattlePawn = CurrentPawn;
-	BoundWeaponComponent = WeaponComponent;
-	CurrentPawn->OnDestroyed.AddUniqueDynamic(this, &ABattlePlayerController::HandleBoundPawnDestroyed);
-	WeaponComponent->OnWeaponStateChanged.AddUObject(this, &ABattlePlayerController::HandleWeaponStateChanged);
 
 	// RepNotify 可能早于 Controller 完成绑定，因此绑定后必须主动读取一次完整快照。
+	HandleCurrentHealthChanged();
 	HandleWeaponStateChanged();
 }
 
@@ -584,13 +586,33 @@ void ABattlePlayerController::UnbindFromBattlePawn()
 	{
 		WeaponComponent->OnWeaponStateChanged.RemoveAll(this);
 	}
-	if (APawn* CurrentBoundPawn = BoundBattlePawn.Get())
+	if (ABattleCharacter* CurrentBoundPawn = BoundBattlePawn.Get())
 	{
+		CurrentBoundPawn->OnCurrentHealthChanged.RemoveAll(this);
 		CurrentBoundPawn->OnDestroyed.RemoveDynamic(this, &ABattlePlayerController::HandleBoundPawnDestroyed);
 	}
 
 	BoundWeaponComponent.Reset();
 	BoundBattlePawn.Reset();
+	HandleCurrentHealthChanged();
+}
+
+void ABattlePlayerController::HandleCurrentHealthChanged()
+{
+	if (!IsValid(BattleHUD))
+	{
+		return;
+	}
+
+	const ABattleCharacter* BattleCharacter = BoundBattlePawn.Get();
+	if (BattleCharacter && BattleCharacter == GetPawn() && BattleCharacter->GetCurrentHealth() >= 0.0f)
+	{
+		UpdateBattleHUDHealth(BattleCharacter->GetCurrentHealth(), BattleCharacter->GetMaxHealth());
+	}
+	else
+	{
+		UpdateBattleHUDHealth(0.0f, 0.0f);
+	}
 }
 
 void ABattlePlayerController::HandleWeaponStateChanged()
@@ -598,9 +620,8 @@ void ABattlePlayerController::HandleWeaponStateChanged()
 	UBattleWeaponComponent* WeaponComponent = BoundWeaponComponent.Get();
 	if (!IsValid(WeaponComponent))
 	{
-		UnbindFromBattlePawn();
 		UpdateBattleHUDAmmo(0, 0);
-		UpdateBattleHUDReload(false, 0.0f);
+		RefreshReloadHUD();
 		return;
 	}
 
@@ -628,7 +649,7 @@ void ABattlePlayerController::HandleWeaponStateChanged()
 void ABattlePlayerController::RefreshReloadHUD()
 {
 	UBattleWeaponComponent* WeaponComponent = BoundWeaponComponent.Get();
-	ABattleCharacter* BattleCharacter = Cast<ABattleCharacter>(BoundBattlePawn.Get());
+	ABattleCharacter* BattleCharacter = BoundBattlePawn.Get();
 	UWorld* World = GetWorld();
 	if (!IsValid(WeaponComponent) || !IsValid(BattleCharacter) || !World || !WeaponComponent->IsReloading())
 	{

@@ -70,6 +70,7 @@ void ABattleCharacter::BeginPlay()
 		// F06-01: 权威生命期状态初始化
 		CurrentHealth = MaxHealth;
 		bIsAlive = true;
+		OnCurrentHealthChanged.Broadcast();
 	}
 }
 
@@ -78,11 +79,13 @@ void ABattleCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ABattleCharacter, CurrentHealth);
 	DOREPLIFETIME(ABattleCharacter, bIsAlive);
+	// 冲刺状态需要让所有客户端看到（远端角色表现）。
+	DOREPLIFETIME(ABattleCharacter, bIsSprinting);
 }
 
 void ABattleCharacter::OnRep_CurrentHealth()
 {
-	// TODO(F09): 通知 HUD 更新权威生命值
+	OnCurrentHealthChanged.Broadcast();
 }
 
 void ABattleCharacter::ApplyDamageEntry(const FBattleShotResult& ShotResult)
@@ -97,6 +100,7 @@ void ABattleCharacter::ApplyDamageEntry(const FBattleShotResult& ShotResult)
 	// 当前阶段 (F06-01) 仅执行基础扣血。
 
 	// 3. 权威扣血
+	const float PreviousHealth = CurrentHealth;
 	CurrentHealth = FMath::Clamp(CurrentHealth - ShotResult.FinalDamage, 0.0f, MaxHealth);
 
 	UE_LOG(LogTemp, Warning, TEXT("[F06] %s took %.1f damage, HP: %.1f"), *GetName(), ShotResult.FinalDamage, CurrentHealth);
@@ -106,6 +110,12 @@ void ABattleCharacter::ApplyDamageEntry(const FBattleShotResult& ShotResult)
 	{
 		bIsAlive = false;
 		HandleDeath(); // F06-03 实现具体逻辑
+	}
+
+	// Listen Server 本地角色不会收到自己的 RepNotify。
+	if (CurrentHealth != PreviousHealth)
+	{
+		OnCurrentHealthChanged.Broadcast();
 	}
 }
 
@@ -861,14 +871,6 @@ void ABattleCharacter::Multicast_ReloadEffect_Implementation(int32 ReloadRequest
 //~End F05-05
 
 //~Begin F04-04 冲刺与移动门控
-
-void ABattleCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
-{
-	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-
-	// 冲刺状态需要让所有客户端看到（远端角色表现）。
-	DOREPLIFETIME(ABattleCharacter, bIsSprinting);
-}
 
 void ABattleCharacter::DoJumpStart()
 {

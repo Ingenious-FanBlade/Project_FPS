@@ -7,10 +7,10 @@
 - 实现状态：
   - **F05-01 已实现**：数据资产定义、角色 `bReplicates`、服务器出生装备、权威弹药初始化。
   - **F05-03 已实现**：`Server_Fire` 不可靠 RPC、14 项校验链、权威扣弹、表现通知占位。
-  - **F05-04 已实现（部分）**：服务器权威射线与命中解析、`FBattleShotResult` 参数准备；伤害提交待 F06。
+  - **F05-04 已实现（部分）**：服务器权威射线与命中解析、`FBattleShotResult` 构造及伤害入口调用已接入；当前调用对象仍为射击者，命中目标扣血待修正。
   - **F05-05 已实现**：`Server_Reload` 可靠 RPC、10 项校验链、服务端计时、弹药转移、中断接口。
 - **F05-02 部分接入**：拥有者客户端单发、按住连发与第一人称开火和换弹动画，双客户端画面待验证。
-- **未实现**：伤害提交与友军过滤（F06）、LifeId 校验（F06）、死亡触发的换弹中断（F06）。
+- **未实现**：友军过滤（F06-02）、LifeId 校验（F06-04）、死亡触发的换弹中断（F06-03）。
 - 调用方：服务器 `ABattleCharacter` 自身在出生时装备；开火与换弹请求由拥有者客户端经 RPC 提交。
 - 执行端：武器生成、弹药初始化、开火校验、射线判定与换弹计时**仅服务器**；弹药状态与表现按拥有者／广播复制。
 - 设计依据：[玩法设计第 4 节战斗数值与判定](../Design/01-gameplay.md#4-战斗数值与判定)、[服务端设计第 4 节操作请求与同步](../Design/03-server.md#4-操作请求与同步)、[总览 F05](../Design/00-overview.md#63-可认领的功能与模块清单)。
@@ -135,8 +135,8 @@
 | --- | --- | --- |
 | F05-02 | `BP_BattleCharacter.lua` 的 `FirePressed`、`FireReleased`、`ReloadPressed` | 本地开火输入和第一人称动画已接入，双客户端画面待验证。第三人称步枪左手握持 IK 已接入 |
 | F05-03 | `Server_Fire`、权威弹药校验与扣减、ShotId 去重 | 已实现；LifeId 校验待 F06 |
-| F05-04 | 服务器射线、`FBattleShotResult`、拥有者弹药 HUD 刷新 | 射线和 HUD 已实现；伤害提交待 F06 |
-| F05-05 | `Server_Reload`、权威计时与弹药转移、拥有者换弹 HUD | 已实现；死亡／比赛结束中断触发分别待 F06／F08 |
+| F05-04 | 服务器射线、`FBattleShotResult`、拥有者弹药 HUD 刷新 | 射线和 HUD 已实现；伤害入口已调用，命中目标扣血待修正 |
+| F05-05 | `Server_Reload`、权威计时与弹药转移、拥有者换弹 HUD | 已实现，离开 `InProgress` 时主动中断；死亡触发待 F06-03 |
 
 约束：
 
@@ -163,7 +163,7 @@
 ### 7.1 实现状态
 
 - 已实现：`Server_Fire` 请求入口、14 项校验链、权威扣弹、`Multicast_FireEffect` 表现通知（当前仅日志）、服务器射线查询。
-- **未实现**：伤害提交与 LifeId 校验（F06）。
+- 权威存活校验已接入。LifeId 校验待 F06-04。
 - 执行端：`Server_Fire` 只在服务器执行；`Multicast_FireEffect` 在服务器与所有客户端执行。
 
 ### 7.2 RPC 契约
@@ -225,7 +225,7 @@
 | 3 | RoundId | `ClientRoundId == GameState.RoundId` | `StaleRound` |
 | 4 | LifeId | **待 F06 接入后启用**；当前跳过 | — |
 | 5 | 阶段 | `ABattleGameMode::CanAttack(PlayerState)` | `PhaseDenied` |
-| 6 | 存活 | **占位为存活**，待 F06 提供权威存活状态 | `Dead`（当前不可达） |
+| 6 | 存活 | 读取 F06-01 的权威 `bIsAlive` | `Dead` |
 | 7 | 武器可用 | `WeaponComponent` 与 `GetCurrentWeapon()` 有效 | `NoWeapon` |
 | 8 | 换弹中 | `IsReloading()` 为真则拒绝 | `Reloading` |
 | 9 | 弹药 | `GetMagazineAmmo() > 0` | `NoAmmo` |
@@ -274,7 +274,7 @@
 ### 8.1 实现状态
 
 - 已实现：服务器权威射线、命中解析、`FBattleShotResult` 参数准备、诊断日志。
-- **未实现**：伤害提交（F06）、友军过滤（F06-02）、距离衰减、部位倍率、命中反馈 Multicast（F09-03）。
+- **待处理**：伤害入口已调用，命中目标扣血待修正；友军过滤、距离衰减、部位倍率和命中反馈待接入。
 
 ### 8.2 射线参数
 
@@ -293,7 +293,7 @@
 
 | 命中对象 | 判定 | 处理 |
 | --- | --- | --- |
-| `ABattleCharacter`（其他玩家） | `Cast<ABattleCharacter>` 成功且非自身 | 填充 `FBattleShotResult`，记录日志，TODO 提交 F06 |
+| `ABattleCharacter`（其他玩家） | `Cast<ABattleCharacter>` 成功且非自身 | 填充 `FBattleShotResult`，记录日志并调用 F06 伤害入口，当前扣血对象见第 8.5 节 |
 | 非战斗 Actor（环境、道具） | 转换失败 | 只记日志，不产生伤害 |
 | 无命中 | `!bBlockingHit` | 记日志"no hit" |
 
@@ -316,21 +316,11 @@
 | `HitLocation` | `FVector` | 命中点；未命中时为射线终点 |
 | `HitBoneName` | `FName` | 命中骨骼名，[预留] 首版不区分倍率 |
 
-### 8.5 为 F06 预留的伤害提交点
+### 8.5 F06 伤害入口调用
 
-`PerformAuthoritativeShot` 末尾保留：
+`PerformAuthoritativeShot` 将命中角色填入 `Result.Victim` 后，由射击者实例调用 `ApplyDamageEntry(Result)`。当前入口根据 `FinalDamage` 扣减调用对象的生命，实际扣血对象是射击者，命中目标扣血待修正。伤害入口契约见[生命与伤害](HealthAndDamage.md)。
 
-```cpp
-// TODO(F06): 在此调用 F06 的统一伤害提交接口，参数为 Result。
-```
-
-并输出 `Warning` 级日志 `TODO(F06) damage submission not implemented; no health changed.`。
-
-F06 接入要求：
-
-- 伤害入口负责**存活校验、重生保护、友军过滤、死亡唯一结算**，F05 不重复实现这些规则。
-- `Result.RoundId` 用于拒绝跨局迟到的伤害提交。
-- `Result.VictimLifeId` 需在 F06 提供 LifeId 后填充，用于拒绝旧生命期的伤害。
+友军过滤、重生保护、正式死亡事件以及伤害入口的 RoundId／LifeId 校验待后续实现。
 
 ### 8.6 反馈
 
@@ -456,7 +446,7 @@ M1／S3 阶段规则由 C++ 实现。Lua 规则接入点（开火、换弹、伤
 | 开火请求与本地预测（F05-02） | 已接入单发、按住连发、本地开火 Montage 与 `ShotId` 生成（见第 6.1 节）。UE 独立进程模拟输入确认逐发扣弹和松开停火，双客户端实际输入与画面待验证 |
 | 权威开火校验与编号去重（F05-03） | **已实现**（见第 7 节）；LifeId 校验待 F06 |
 | 服务器射线与命中解析（F05-04） | **已实现**（见第 8 节）；起点与方向均取服务器数据 |
-| 伤害提交（F05-04 → F06） | **未实现**；`FBattleShotResult` 已备好，`PerformAuthoritativeShot` 末尾为 TODO 占位 |
+| 伤害提交（F05-04 → F06） | 已调用伤害入口；当前调用对象为射击者，命中目标扣血待修正 |
 | 友军过滤、距离衰减、部位倍率 | 未实现；属 F06-02 与玩法数值，F05 不重复实现 |
 | 命中反馈 Multicast | 未实现；属 F09-03，依赖 F06 权威伤害结果 |
 | `VictimLifeId` 填充 | 未实现；待 F06 提供 LifeId |
@@ -465,7 +455,7 @@ M1／S3 阶段规则由 C++ 实现。Lua 规则接入点（开火、换弹、伤
 | 拥有者 HUD 弹药与换弹进度 | **已实现代码接入**；2026-11-25 用户确认弹匣与备用弹药的双客户端 `COND_OwnerOnly` 隔离有效；换弹状态与进度、开火扣弹及换弹转移显示仍待分别验证 |
 | 死亡触发的换弹中断 | 未实现；`InterruptReload` 已提供，待 F06 调用 |
 | 阶段离开 `InProgress` 时的换弹中断 | **已实现**（见第 9.5 节）；联机行为待验证，正式结算流转待 M2 接入 |
-| 存活校验（F06） | 占位为存活，恒不拒绝 |
+| 存活校验（F06） | 开火已校验权威 `bIsAlive`；换弹仍使用存活占位 |
 | `Multicast_FireEffect` 的实际表现 | 当前仅日志，无声音／动画／枪口效果 |
 | `Multicast_ReloadEffect` 的实际表现 | 当前仅日志，无换弹动作 |
 | 武器 Actor 自身是否复制 | 默认 `BP_ShooterWeapon_Rifle` 已开启复制，客户端使用其第三人称网格读取左手握点。权威弹药由角色武器组件复制 |
