@@ -9,6 +9,7 @@
 #include "Battle/Components/BattleWeaponComponent.h"
 #include "Battle/Data/BattleWeaponDefinition.h"
 #include "Camera/CameraComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "EnhancedInputComponent.h"
@@ -18,7 +19,6 @@
 #include "Project_FPS.h"
 #include "ShooterWeapon.h"
 #include "TimerManager.h"
-#include "Net/UnrealNetwork.h"
 
 ABattleCharacter::ABattleCharacter()
 {
@@ -60,6 +60,9 @@ void ABattleCharacter::BeginPlay()
 	// 出生装备、初始移动许可与初始血量只在服务器执行；角色重建（重生）时会再次触发。
 	if (HasAuthority())
 	{
+		// 权威射线使用角色胶囊命中，保留蓝图已有的相机和移动碰撞响应。
+		GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+
 		EquipFromDefinition();
 		ApplySprintSpeed();
 		UpdateMovementPermission();
@@ -642,9 +645,9 @@ void ABattleCharacter::PerformAuthoritativeShot(int32 ShotId, const FVector& Vie
 		Result.FinalDamage, *Hit.ImpactPoint.ToString(), *Result.HitBoneName.ToString());
 
 	// F06-01: 提交至统一伤害入口
-	if (Result.Victim)
+	if (IsValid(Result.Victim.Get()))
 	{
-		ApplyDamageEntry(Result);
+		Result.Victim->ApplyDamageEntry(Result);
 	}
 }
 

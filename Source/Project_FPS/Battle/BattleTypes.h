@@ -6,6 +6,8 @@
 #include "GameFramework/Actor.h"
 #include "BattleTypes.generated.h"
 
+class ABattleCharacter;
+
 /**
  * 团队编号。
  * 首版为两队对抗，数值固定写入复制属性，后续 M2／M3 不得插入或调整已有取值。
@@ -129,7 +131,7 @@ struct FBattleShotResult
 
 	/** 被击中的战斗角色；未命中或命中非战斗角色时为 nullptr。 */
 	UPROPERTY(BlueprintReadOnly, Category = "Battle|Shot")
-	TObjectPtr<AActor> Victim = nullptr;
+	TObjectPtr<ABattleCharacter> Victim = nullptr;
 
 	/** 被击中者的生命期序号。**待 F06 接入后填充**，当前恒为 0。 */
 	UPROPERTY(BlueprintReadOnly, Category = "Battle|Shot")
