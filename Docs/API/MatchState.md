@@ -125,6 +125,22 @@
 
 M1 不实现 `Ended`／`Aborted`／`Resetting` 的任何转换。
 
+### 5.1 调试入口：强制推进回合
+
+在 M2 地图重载（F08-05）完成前，用于验证"拒绝上一局请求"（`StaleRound`）。
+
+| 接口 | 执行端 | 说明 |
+| --- | --- | --- |
+| `ABattleGameMode::ForceAdvanceRound() : bool` | **仅服务器** | 调用 `AdvanceRoundId()` 生成新 `RoundId`，并把阶段重置为 `InProgress`；返回是否成功 |
+| `ABattlePlayerController::Server_BattleForceNewRound()` | Server RPC（Reliable） | 客户端请求转发 |
+| `ABattlePlayerController::BattleForceNewRound()` | 任意窗口的 `Exec` | Server 窗口直接执行；Client 窗口经 RPC 转发 |
+
+行为约束：
+
+- 复用正式流程的 `AdvanceRoundId()`，`RoundId` 递增、`MatchId` 重新生成、`ServerStartTime` 更新，与后续正式重置保持一致。
+- 阶段强制回到 `InProgress`，便于在命令后直接发送开火 / 换弹请求验证拒绝。
+- 仅用于自测，**不替代**地图重载与 `Resetting` 阶段（属 F08-05）。
+
 ## 6. 配置
 
 位于 `Config/DefaultGame.ini`：
@@ -172,7 +188,7 @@ StartCountdownSeconds=5.000000
 | 比分、胜负、平局 | **未实现**（M2 F08-03） |
 | 分队写入 `TeamId` | **未实现**（M2 F08-02） |
 | 空队中止 | **未实现**（M2） |
-| 地图重置与 RoundId 再生成 | **未实现**（M2 F08-05 调用 `AdvanceRoundId()`） |
+| 地图重置与 RoundId 再生成 | **未实现**（M2 F08-05 调用 `AdvanceRoundId()`）；当前仅提供 `ForceAdvanceRound` 调试入口 |
 | 匹配名单与入场就绪 | **未实现**（M3 F03） |
 | `MatchId` 由匹配服务注入 | **未实现**（M3），M1 为本地 Guid |
 | LifeId 分配 | **未实现**，结构已定义；**待与 F06 负责人对齐** |
@@ -187,3 +203,6 @@ StartCountdownSeconds=5.000000
 | 2026-11-12 | 新建 F08-01 M1 比赛状态：阶段枚举、RoundId、复制属性与 RepNotify、阶段许可查询、M1 直连联调配置 | 新增 4 个 Battle 类与上述接口；无客户端请求型 RPC | C++ 编译与仓库文本检查待执行；联机复制待验证 |
 | 2026-11-15 | S3 F05-01 完成前置项 1：`ABattleCharacter` 已开启 `bReplicates`，并新增武器组件与出生装备 | 本模块契约不变；`ABattleCharacter` 复制能力变化见 [武器系统](WeaponSystem.md) | C++ 编译与仓库文本检查待执行 |
 | 2026-11-29 | Battle 原生联调入口改为加载角色蓝图 | 新增 `FallbackPawnClass` 配置。已有蓝图 Pawn 默认值优先，旧 URL 仍有效；比赛状态 API 与复制字段保持原有契约 | UE 5.8.3 Editor 编译通过；默认地图、显式蓝图和原生 URL 均在独立进程验证了 Pawn 生成与控制器持有 |
+| 2026-12-03 | M2 阶段清理联动：阶段离开 `InProgress` 时角色主动中断换弹、取消冲刺、禁用移动与输入；开火与换弹在非 `InProgress` 阶段以 `PhaseDenied` 拒绝 | 本模块 API 与复制字段不变；新增 `BattleTestPhase` 调试命令用于阶段切换自测（任意窗口，客户端经 `Server_BattleTestPhase` 转发）。清理契约见[角色移动与行为限制](CharacterMovement.md) | UE 5.8.4 Editor 构建通过；`BattleTestPhase` 切换后在客户端观察到 `PhaseDenied` 与换弹中断日志 |
+| 2026-12-03 | F05-04 与 F06-01 联调验收：服务器射线命中后真实扣血、生命归零触发死亡 | 本模块无改动；死亡后的开火与换弹拒绝依赖本模块 `CanAttack` 与角色的 `bIsAlive` | 双客户端 PIE 通过 |
+| 2026-12-03 | 新增调试入口 `ForceAdvanceRound` / `BattleForceNewRound`，用于在 F08-05 完成前验证拒绝上一局请求 | 新增 `ABattleGameMode::ForceAdvanceRound`、`ABattlePlayerController::BattleForceNewRound`（Exec）与 `Server_BattleForceNewRound`（Reliable Server RPC）；既有契约不变 | 待编译与 PIE 验证 `StaleRound` 拦截 |

@@ -90,11 +90,15 @@ public:
 	/**
 	 * 本地调试命令：模拟一次开火请求，走完整 Server_Fire 校验链。
 	 *
+	 * @param Count         发送次数，限制在 1..32。
+	 * @param RoundIdOffset 提交时对当前 RoundId 施加的偏移（默认 0）。
+	 *                      传 -1 可稳定复现 `StaleRound`，用于验证拒绝上一局请求。
+	 *
 	 * Exec 放在 PlayerController 上才能在窗口控制台被直接接收（Pawn 不是命令接收者）。
 	 * 实现仅在非 Shipping 构建中提供（见 BattlePlayerController.cpp）。
 	 */
 	UFUNCTION(Exec)
-	void BattleTestFire(int32 Count = 1);
+	void BattleTestFire(int32 Count = 1, int32 RoundIdOffset = 0);
 
 	/** 本地调试命令：模拟一次换弹请求，走完整 Server_Reload 校验链。 */
 	UFUNCTION(Exec)
@@ -115,6 +119,17 @@ public:
 	/** 调试用：客户端请求服务器切换比赛阶段。 */
 	UFUNCTION(Server, Reliable)
 	void Server_BattleTestPhase(int32 PhaseValue);
+
+	/**
+	 * 本地调试命令：强制服务器推进到下一局（RoundId +1），用于验证拒绝上一局请求。
+	 * 任意窗口可执行：客户端调用会经 Server RPC 转发到服务器执行。
+	 */
+	UFUNCTION(Exec)
+	void BattleForceNewRound();
+
+	/** 调试用：客户端请求服务器推进回合。 */
+	UFUNCTION(Server, Reliable)
+	void Server_BattleForceNewRound();
 
 protected:
 

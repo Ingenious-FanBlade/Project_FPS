@@ -146,6 +146,36 @@ void ABattleGameMode::AdvanceRoundId()
 	BattleGameState->SetRoundIdentity(NewIdentity);
 }
 
+bool ABattleGameMode::ForceAdvanceRound()
+{
+	// 调试入口：仅服务器可推进回合。
+	if (!HasAuthority())
+	{
+		UE_LOG(LogProject_FPS, Warning, TEXT("ForceAdvanceRound: ignored on non-authority."));
+		return false;
+	}
+
+	ABattleGameState* BattleGameState = GetBattleGameState();
+	if (!BattleGameState)
+	{
+		UE_LOG(LogProject_FPS, Error, TEXT("ForceAdvanceRound: BattleGameState is not available."));
+		return false;
+	}
+
+	const int32 PreviousRoundId = BattleGameState->GetRoundIdentity().RoundId;
+
+	// 走与正式流程相同的入口，保证 RoundId、MatchId 与开局时间一致推进。
+	AdvanceRoundId();
+
+	// 阶段回到 InProgress，便于继续发送开火请求验证拒绝逻辑。
+	SetMatchPhase(EBattleMatchPhase::InProgress, 0.0);
+
+	UE_LOG(LogTemp, Warning, TEXT("ForceAdvanceRound: RoundId %d -> %d, phase forced to InProgress."),
+		PreviousRoundId, BattleGameState->GetRoundIdentity().RoundId);
+
+	return true;
+}
+
 void ABattleGameMode::SetMatchPhase(EBattleMatchPhase NewPhase, double PhaseDurationSeconds)
 {
 	ABattleGameState* BattleGameState = GetBattleGameState();

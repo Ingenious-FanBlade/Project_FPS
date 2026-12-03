@@ -64,6 +64,17 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Battle|Match")
 	EBattleMatchPhase GetMatchPhase() const;
 
+	//~Begin M2 调试入口（不进入 Shipping）
+	/**
+	 * 调试用：强制推进到下一局。
+	 * 生成新 RoundId 并把阶段重置为 InProgress，用于在没有完成地图重载前
+	 * 验证"拒绝上一局请求"（StaleRound）逻辑。
+	 * 执行端：仅服务器。返回是否成功。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Battle|Match|Debug")
+	bool ForceAdvanceRound();
+	//~End M2 调试入口
+
 protected:
 
 	/** 在首次生成玩家前解析未由 GameMode 蓝图指定的默认 Pawn 类。 */
