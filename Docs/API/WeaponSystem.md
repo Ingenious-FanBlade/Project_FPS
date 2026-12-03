@@ -386,7 +386,7 @@
 | 2 | 幂等去重 | `ReloadRequestId <= LastAcceptedReloadId` → **静默丢弃** | — |
 | 3 | RoundId | `ClientRoundId == GameState.RoundId` | `StaleRound` |
 | 4 | LifeId | **待 F06 启用**，当前跳过 | — |
-| 5 | 阶段 | `ABattleGameMode::CanAttack(PlayerState)` | `PhaseDenied` |
+| 5 | 阶段 | `ABattleGameMode::CanReload(PlayerState)` | `PhaseDenied` |
 | 6 | 存活 | 读取 F06-01 的权威 `bIsAlive` | `Dead` |
 | 7 | 武器可用 | `WeaponComponent` 与当前武器有效 | `NoWeapon` |
 | 8 | 已在换弹 | `IsReloading()` 为真 | `AlreadyReloading` |
@@ -427,7 +427,7 @@
 | --- | --- |
 | 角色 `EndPlay`（销毁、重生、切图） | **已实现** |
 | 死亡 | **未实现**，待 F06 调用 `InterruptReload` |
-| 比赛结束／阶段离开 `InProgress` | **已实现**：`ABattleCharacter::HandlePhaseExitActive` 调用 `InterruptReload("PhaseExit")`，见[角色移动与行为限制第 8 节](CharacterMovement.md) |
+| 比赛结束／阶段权限丢失 | **已实现**：`ABattleCharacter::HandlePhasePermissionLost` 调用 `InterruptReload("PhaseExit")`，见[角色移动与行为限制](CharacterMovement.md) |
 
 ### 9.6 与开火的关系
 
@@ -436,10 +436,10 @@
 
 ### 9.7 M2 阶段的拒绝行为
 
-开火（`Server_Fire` 第 5 步）与换弹（`Server_Reload` 第 5 步）都调用 `ABattleGameMode::CanAttack`，该函数仅在 `InProgress` 阶段返回 `true`。因此 `Waiting`／`Countdown`／`Ended`／`Aborted`／`Resetting` 阶段的请求一律被拒绝，拒绝原因码为 `PhaseDenied`。
+开火（`Server_Fire` 第 5 步）调用 `ABattleGameMode::CanAttack`，换弹（`Server_Reload` 第 5 步）调用 `ABattleGameMode::CanReload`。两者当前都仅在 `InProgress` 阶段返回 `true`，因此 `Waiting`／`Countdown`／`Ended`／`Aborted`／`Resetting` 阶段的请求一律被拒绝，拒绝原因码为 `PhaseDenied`。
 
 - 拒绝发生在弹药、射速、换弹状态等检查**之前**，不消耗弹药、不改变状态。
-- 阶段进入 `Ended`／`Aborted`／`Resetting` 时，`ABattleCharacter::HandlePhaseExitActive` 会**主动中断进行中的换弹**，避免残留计时器在结算期间完成。
+- 阶段权限矩阵收紧时（如 `InProgress → Ended`、`Waiting → Countdown`），`ABattleCharacter::HandlePhasePermissionLost` 会**主动中断进行中的换弹**，避免残留计时器在结算期间完成。
 - 该行为已实现，不依赖 M2 阶段流转的细节；阶段流转本身由他人负责。
 
 ### 9.8 新增的服务器状态（不复制）
@@ -492,6 +492,7 @@ M1／S3 阶段规则由 C++ 实现。Lua 规则接入点（开火、换弹、伤
 | 2026-12-03 | 换弹校验链第 6 步存活检查由占位改为读取 F06-01 的 `bIsAlive`，与开火链保持一致 | 无签名变化；换弹请求在角色死亡后同样以 `Dead` 拒绝 | UE 5.8.4 Editor 构建通过；双客户端 PIE 验证开火扣血、死亡后拒绝开火与换弹 |
 | 2026-12-03 | F05-04 与 F06-01 联调完成并验收：服务器射线命中后经 `ApplyDamageEntry` 真实扣血，生命归零后死亡判定生效 | 无接口变化；`FBattleShotResult` 契约与 `ApplyDamageEntry` 签名沿用既有约定 | UE 5.8.4 Editor 构建及双客户端 PIE 通过；开火、扣血、死亡与拒绝路径均已观察 |
 | 2026-12-03 | M2 F05-03 完善"拒绝上一局请求"验证：新增 `BattleForceNewRound` 强制推进回合，`BattleTestFire` 增加 `RoundIdOffset` 参数以稳定复现 `StaleRound` | `BattleTestFire(int32 Count = 1, int32 RoundIdOffset = 0)`；`DebugTriggerFire(int32 RoundIdOffset = 0)`；新增 `BattleForceNewRound`／`Server_BattleForceNewRound`。默认行为不变 | 待编译与 PIE 验证 |
+| 2026-12-03 | 换弹校验链第 5 步改用独立的 `CanReload`（原复用 `CanAttack`） | 新增 `ABattleGameMode::CanReload`；当前取值与 `CanAttack` 相同，行为不变，但两套许可从此解耦 | 待编译验证 |
 | 2026-11-15 | 新增 F05-04 服务器权威射线与命中解析：`GetServerShotOrigin`／`GetServerShotDirection`、`ECC_Visibility` 单线检测、`FBattleShotResult` 参数准备、F06 伤害提交占位；`FBattleShotResult` 定义于 `BattleTypes.h` | 新增 `FBattleShotResult`（跨 F05／F06 契约，未复制）；`ABattleCharacter` 新增两个 protected 查询函数；`PerformAuthoritativeShot` 由空实现变为射线实现；RPC 签名与校验链不变 | C++ 编译与仓库文本检查待执行；命中日志待验证 |
 | 2026-11-15 | 新增 F05-05 换弹与中断：`Server_Reload` 可靠 RPC、10 项校验链、TimerManager 计时、换满为止的弹药转移、`InterruptReload`、`Multicast_ReloadEffect`、`BattleTestReload` 调试命令；`ConsumeAmmo` 增加换弹期防御 | 新增 `Server_Reload`／`Multicast_ReloadEffect`／`Server_Reload_Validate`／`InterruptReload`；组件新增 `BeginReload`／`CompleteReload`／`CancelReload`／`RecordAcceptedReload`／`GetLastAcceptedReloadId`；拒绝原因码追加三项；开火链未改动 | C++ 编译与仓库文本检查待执行；换弹与中断待 `BattleTestReload` 验证 |
 | 2026-11-24 | F04-04 在开火校验链第 11 步新增冲刺互斥（射速后、去重前），拒绝码 `Sprinting`；校验链由 13 项扩为 14 项 | 新增拒绝原因 `Sprinting`；开火链新增一步，其余顺序不变；冲刺契约见 [CharacterMovement.md](CharacterMovement.md) | C++ 编译与仓库文本检查待执行；冲刺中开火拒绝待验证 |
