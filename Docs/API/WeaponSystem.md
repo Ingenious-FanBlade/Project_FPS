@@ -348,7 +348,7 @@
 
 - 已实现：`Server_Reload` 可靠 RPC、10 步校验链、服务端计时、弹药转移、中断接口 `InterruptReload`、`Multicast_ReloadEffect` 日志占位。
 - **拥有者本地表现**：`Content/Script/Client/Characters/BP_BattleCharacter.lua` 的 `ReloadPressed` 由本地 `R` 键触发。通过本地弹药和换弹状态检查后，在 `ABP_FP_Weapon_Battle` 的 `Arms` 槽播放 `MM_Rifle_Reload` 动态 Montage，按动画长度与 `GetWeaponReloadDuration()` 的比值设置播放速率，随后提交 `Server_Reload`。弹药和换弹进度以服务器复制的状态为准。联机画面待验证。[客户端换弹设计](../Design/02-client.md#换弹与手雷)
-- **未实现**：换弹音效、远端换弹动画和死亡触发的换弹中断（F06）。拥有者 HUD 进度已由 F09 接入，比赛阶段中断见第 9.5 节。
+- **未实现**：换弹音效、远端换弹动画。死亡触发的换弹中断已由 F05 侧补位实现（`HandleDeath` 调用 `InterruptReload("Death")`）；拥有者 HUD 进度已由 F09 接入，比赛阶段中断见第 9.5 节。
 
 ### 9.2 RPC 契约
 
@@ -445,8 +445,29 @@
 | 触发源 | 状态 |
 | --- | --- |
 | 角色 `EndPlay`（销毁、重生、切图） | **已实现** |
-| 死亡 | **未实现**，待 F06 调用 `InterruptReload` |
+| 死亡 | **已实现（F05 侧补位）**：`HandleDeath()` 调用 `InterruptReload("Death")`；`Server_Reload` 与 `Input_Reload` 均校验 `bIsAlive`。F06-03 完整实现时可沿用该入口 |
 | 比赛结束／阶段权限丢失 | **已实现**：`ABattleCharacter::HandlePhasePermissionLost` 调用 `InterruptReload("PhaseExit")`，见[角色移动与行为限制](CharacterMovement.md) |
+
+#### 死亡中断的验证命令
+
+`BattleTestKillSelf`（`ABattlePlayerController` 的 `Exec`，任意窗口可执行）：
+
+1. Server 窗口直接调用 `Server_BattleTestKillSelf`。
+2. Client 窗口经 Reliable Server RPC 转发。
+3. 服务器侧 `ABattleCharacter::DebugKillSelf()` 将 `CurrentHealth` 置 0、`bIsAlive` 置 false，广播生命变化后调用 `HandleDeath()`。
+
+推荐测试流程（单进程 PIE 即可）：按 R 开始换弹 → 控制台输入 `BattleTestKillSelf` → 观察 `reload interrupted RequestId=N reason=Death`，且 2 秒后弹药不恢复。
+
+`DebugKillSelf` 在角色已死亡或非服务器时直接返回 false 并记录日志，不会重复触发死亡。
+
+`BattleTestRevive`（`ABattlePlayerController` 的 `Exec`，任意窗口可执行）：把角色恢复为满血存活，**仅重置 `CurrentHealth` 与 `bIsAlive` 并广播**，不重置弹药与位置。用于死亡测试后继续其他测试，省去重开 PIE。
+
+| 命令 | 目标状态 | 重置范围 |
+| --- | --- | --- |
+| `BattleTestKillSelf` | `CurrentHealth=0`、`bIsAlive=false`，触发 `HandleDeath` | 生命、存活位 |
+| `BattleTestRevive` | `CurrentHealth=MaxHealth`、`bIsAlive=true` | 仅生命、存活位（不含弹药、位置） |
+
+两者在目标状态已满足时直接返回并记录日志，不重复执行。
 
 ### 9.6 与开火的关系
 
@@ -512,6 +533,9 @@ M1／S3 阶段规则由 C++ 实现。Lua 规则接入点（开火、换弹、伤
 | 2026-12-03 | F05-04 与 F06-01 联调完成并验收：服务器射线命中后经 `ApplyDamageEntry` 真实扣血，生命归零后死亡判定生效 | 无接口变化；`FBattleShotResult` 契约与 `ApplyDamageEntry` 签名沿用既有约定 | UE 5.8.4 Editor 构建及双客户端 PIE 通过；开火、扣血、死亡与拒绝路径均已观察 |
 | 2026-12-03 | M2 F05-03 完善"拒绝上一局请求"验证：新增 `BattleForceNewRound` 强制推进回合，`BattleTestFire` 增加 `RoundIdOffset` 参数以稳定复现 `StaleRound` | `BattleTestFire(int32 Count = 1, int32 RoundIdOffset = 0)`；`DebugTriggerFire(int32 RoundIdOffset = 0)`；新增 `BattleForceNewRound`／`Server_BattleForceNewRound`。默认行为不变 | 待编译与 PIE 验证 |
 | 2026-12-03 | 换弹校验链第 5 步改用独立的 `CanReload`（原复用 `CanAttack`） | 新增 `ABattleGameMode::CanReload`；当前取值与 `CanAttack` 相同，行为不变，但两套许可从此解耦 | 待编译验证 |
+| 2026-12-06 | 新增 `BattleTestRevive` 调试命令，把角色恢复为满血存活，便于反复测试死亡逻辑 | 新增 `ABattlePlayerController::BattleTestRevive`（Exec）与 `Server_BattleTestRevive`（Reliable Server RPC）、`ABattleCharacter::DebugReviveSelf()`（仅服务器）。仅重置生命与存活位，不改弹药与位置。玩法契约不变 | 待编译与 PIE 验证 |
+| 2026-12-06 | 新增 `BattleTestKillSelf` 调试命令，用于在单进程 PIE 下验证死亡触发的换弹中断 | 新增 `ABattlePlayerController::BattleTestKillSelf`（Exec）与 `Server_BattleTestKillSelf`（Reliable Server RPC）、`ABattleCharacter::DebugKillSelf()`（仅服务器）。玩法契约不变 | 待编译与 PIE 验证 |
+| 2026-12-06 | 死亡断换弹：`HandleDeath` 中断换弹；`Server_Reload` 第 2 步与 `Input_Reload` 增加 `bIsAlive` 校验 | 换弹校验链新增存活前置检查；死亡后 RPC 与输入均以 `Dead` 拒绝或忽略 | 待编译与 PIE 验证 |
 | 2026-12-06 | 新增客户端换弹输入：`ReloadAction` 字段、`SetupPlayerInputComponent` 绑定、`Input_Reload` 生成递增 `ReloadRequestId` | 新增 `ABattleCharacter::ReloadAction`、`Input_Reload`、`LocalReloadRequestIdCounter`；需在编辑器创建 `/Game/Input/Actions/IA_Reload` 并在 IMC 映射到 `R` | 待编译与 PIE 验证（需先创建资产与映射） |
 | 2026-11-15 | 新增 F05-04 服务器权威射线与命中解析：`GetServerShotOrigin`／`GetServerShotDirection`、`ECC_Visibility` 单线检测、`FBattleShotResult` 参数准备、F06 伤害提交占位；`FBattleShotResult` 定义于 `BattleTypes.h` | 新增 `FBattleShotResult`（跨 F05／F06 契约，未复制）；`ABattleCharacter` 新增两个 protected 查询函数；`PerformAuthoritativeShot` 由空实现变为射线实现；RPC 签名与校验链不变 | C++ 编译与仓库文本检查待执行；命中日志待验证 |
 | 2026-11-15 | 新增 F05-05 换弹与中断：`Server_Reload` 可靠 RPC、10 项校验链、TimerManager 计时、换满为止的弹药转移、`InterruptReload`、`Multicast_ReloadEffect`、`BattleTestReload` 调试命令；`ConsumeAmmo` 增加换弹期防御 | 新增 `Server_Reload`／`Multicast_ReloadEffect`／`Server_Reload_Validate`／`InterruptReload`；组件新增 `BeginReload`／`CompleteReload`／`CancelReload`／`RecordAcceptedReload`／`GetLastAcceptedReloadId`；拒绝原因码追加三项；开火链未改动 | C++ 编译与仓库文本检查待执行；换弹与中断待 `BattleTestReload` 验证 |

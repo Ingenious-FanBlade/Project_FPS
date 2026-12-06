@@ -186,15 +186,16 @@
 | 步骤 | 动作 | 执行端 |
 | --- | --- | --- |
 | 1 | `InterruptReload("PhaseExit")`：清换弹计时器与状态，**不落弹药** | 仅服务器 |
-| 2 | `bIsSprinting = false`、`bLocalSprintPredicted = false`、`ApplySprintSpeed()` 复位为 `WalkSpeed` | 两端 |
-| 3 | `StopMovementImmediately()`，服务器额外 `DisableMovement()` | 两端（权威禁用仅服务器） |
-| 4 | `DisableInput(GetController())` | 两端 |
+| 2 | `ReleaseLocalBattleInput()`：`StopJumping()`、`ConsumeMovementInputVector()`、取消本地冲刺预测 | 拥有者客户端 |
+| 3 | `bIsSprinting = false`、`bLocalSprintPredicted = false`、`ApplySprintSpeed()` 复位为 `WalkSpeed` | 两端 |
+| 4 | `StopMovementImmediately()`，服务器额外 `DisableMovement()` | 两端（权威禁用仅服务器） |
+| 5 | `DisableInput(APlayerController)` | 两端 |
 
 之后统一调用 `UpdateMovementPermission()` 与 `UpdateInputPermission()` 处理恢复：阶段允许移动时 `SetMovementMode(MOVE_Walking)` + `EnableInput(GetController())`。
 
 ### 8.2 统一清理
 
-`Ended`、`Aborted`、`Resetting` **不区分清理内容**，统一执行上述四步。M1／M2 不做按阶段细分，避免过度设计。
+`Ended`、`Aborted`、`Resetting` **不区分清理内容**，统一执行上述五步。M1／M2 不做按阶段细分，避免过度设计。
 
 ### 8.3 输入禁用的权威性限制
 
@@ -261,6 +262,7 @@
 | 2026-11-24 | 新建 F04-04：冲刺复制状态、可靠冲刺 RPC、服务器权威速度、阶段移动门控、冲刺与开火互斥 | 新增 `bIsSprinting`（复制）、`Server_SetSprint`、`IsSprinting`、`ApplySprintSpeed`、`UpdateMovementPermission`；开火校验链新增第 11 步与拒绝码 `Sprinting` | C++ 编译与仓库文本检查待执行；双端同步与门控待验证 |
 | 2026-11-24 | 新增 F04-02：网络参数显式化、服务端水平位移校验与拉回、冲刺本地预测与去抖、`Client_SetSprintRejected` 拒绝回滚、`BattleTestTeleport` 调试命令 | 新增 `Client_SetSprintRejected`（Reliable Client RPC）、`Tick` 防作弊校验、`RecordMovementBaseline`、`BattleTestTeleport`；`ApplySprintSpeed` 区分本地预测与权威值；冲刺 RPC 发送增加意图去抖 | C++ 编译与仓库文本检查待执行；防作弊拉回与预测回滚待验证 |
 | 2026-11-24 | 修正：`BattleTestTeleport` 执行条件放宽为仅 `IsLocallyControlled()`（允许 Listen Server 主机自检）；网络更新频率改用 `SetNetUpdateFrequency`／`SetMinNetUpdateFrequency` 消除 C4996 | 调试命令的宿主范围扩大，服务端校验逻辑不变；网络参数取值不变 | 待编译与联机验证 |
+| 2026-12-06 | 修复：阶段清理调用 `ReleaseLocalBattleInput()`，消除该函数此前从未被调用的死代码，避免阶段收回时跳跃与移动输入残留 | 无新增接口；清理流程由 4 步扩展为 5 步 | 待编译与 PIE 验证 |
 | 2026-12-03 | F04-04 细化阶段权限矩阵：新增 `CanReload` 独立许可；阶段清理改为权限差分判断，修复 `Waiting → Countdown` 不触发清理的盲区 | `HandlePhaseExitActive` 更名为 `HandlePhasePermissionLost(PreviousPhase, NewPhase)`；新增 `PhaseAllowsMoveOrAttack`；切换换弹链到 `CanReload`；移动与冲刺取值不变 | 待编译与 PIE 验证各阶段权限 |
 | 2026-11-28 | 新增 M2 阶段清理：离开 `InProgress` 时中断换弹、取消冲刺、禁用移动与输入；新增 `UpdateInputPermission`；新增 `BattleTestPhase` 调试命令 | 新增 `HandlePhaseExitActive`、`UpdateInputPermission`、`LastKnownPhase`、`BattleTestPhase`；既有 RPC 与校验链不变 | C++ 编译与仓库文本检查待执行；阶段清理待 `BattleTestPhase` 验证 |
 | 2026-11-28 | 修正：`BattleTestPhase` 改为任意窗口可用（客户端经 `Server_BattleTestPhase` 可靠 RPC 转发）；防作弊容差放宽为倍率 `1.5`、基础 `10.0` cm，并新增 `MovementRevertExcessThresholdCms=50.0` 抖动忽略阈值 | 新增 `Server_BattleTestPhase`（Reliable Server RPC）与 `MovementRevertExcessThresholdCms` 配置项；校验公式语义不变，阈值调整；`MovementSpeedToleranceRatio` 1.05→1.5、`MovementToleranceCms` 2.0→10.0 | C++ 编译与仓库文本检查待执行；正常移动不再误杀、瞬移仍被拉回待验证 |
