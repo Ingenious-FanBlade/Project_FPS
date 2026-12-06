@@ -390,6 +390,82 @@ void ABattlePlayerController::BattleTestTeleport(float Distance)
 	BattleCharacter->DebugTeleport(Distance);
 }
 
+void ABattlePlayerController::BattleTestKillSelf()
+{
+	UE_LOG(LogTemp, Warning, TEXT("TestKillSelf: PC Called. Authority=%s LocalController=%s"),
+		HasAuthority() ? TEXT("yes") : TEXT("no"),
+		IsLocalController() ? TEXT("yes") : TEXT("no"));
+
+	if (HasAuthority())
+	{
+		Server_BattleTestKillSelf_Implementation();
+	}
+	else if (IsLocalController())
+	{
+		Server_BattleTestKillSelf();
+		UE_LOG(LogTemp, Warning, TEXT("TestKillSelf: forwarded to server via RPC."));
+	}
+	else
+	{
+		UE_LOG(LogTemp, Warning, TEXT("TestKillSelf: not a local controller, aborting."));
+	}
+}
+
+void ABattlePlayerController::Server_BattleTestKillSelf_Implementation()
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	ABattleCharacter* BattleCharacter = GetPawn<ABattleCharacter>();
+	if (!BattleCharacter)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("TestKillSelf: no ABattleCharacter possessed, aborting."));
+		return;
+	}
+
+	BattleCharacter->DebugKillSelf();
+}
+
+void ABattlePlayerController::BattleTestRevive()
+{
+	UE_LOG(LogTemp, Warning, TEXT("TestRevive: PC Called. Authority=%s LocalController=%s"),
+		HasAuthority() ? TEXT("yes") : TEXT("no"),
+		IsLocalController() ? TEXT("yes") : TEXT("no"));
+
+	if (HasAuthority())
+	{
+		Server_BattleTestRevive_Implementation();
+	}
+	else if (IsLocalController())
+	{
+		Server_BattleTestRevive();
+		UE_LOG(LogTemp, Warning, TEXT("TestRevive: forwarded to server via RPC."));
+	}
+	else
+	{
+		UE_LOG(LogTemp, Warning, TEXT("TestRevive: not a local controller, aborting."));
+	}
+}
+
+void ABattlePlayerController::Server_BattleTestRevive_Implementation()
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	ABattleCharacter* BattleCharacter = GetPawn<ABattleCharacter>();
+	if (!BattleCharacter)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("TestRevive: no ABattleCharacter possessed, aborting."));
+		return;
+	}
+
+	BattleCharacter->DebugReviveSelf();
+}
+
 void ABattlePlayerController::BattleTestPhase(int32 PhaseValue)
 {
 	UE_LOG(LogTemp, Warning, TEXT("TestPhase: PC Called. PhaseValue=%d Authority=%s LocalController=%s"),

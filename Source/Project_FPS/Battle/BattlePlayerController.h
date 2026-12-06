@@ -116,6 +116,28 @@ public:
 	UFUNCTION(Exec)
 	void BattleTestPhase(int32 PhaseValue);
 
+	/**
+	 * 本地调试命令：强制当前角色死亡，用于验证死亡清理（如换弹中断）。
+	 * 任意窗口可执行：客户端调用会经 Server RPC 转发到服务器执行。
+	 */
+	UFUNCTION(Exec)
+	void BattleTestKillSelf();
+
+	/** 调试用：客户端请求服务器强制击杀自身角色。 */
+	UFUNCTION(Server, Reliable)
+	void Server_BattleTestKillSelf();
+
+	/**
+	 * 本地调试命令：把当前角色恢复为满血存活，便于反复测试死亡相关逻辑。
+	 * 任意窗口可执行：客户端调用会经 Server RPC 转发到服务器执行。
+	 */
+	UFUNCTION(Exec)
+	void BattleTestRevive();
+
+	/** 调试用：客户端请求服务器复活自身角色。 */
+	UFUNCTION(Server, Reliable)
+	void Server_BattleTestRevive();
+
 	/** 调试用：客户端请求服务器切换比赛阶段。 */
 	UFUNCTION(Server, Reliable)
 	void Server_BattleTestPhase(int32 PhaseValue);

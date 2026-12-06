@@ -417,6 +417,19 @@ public:
 	/** 本地调试：由拥有者客户端触发一次换弹请求，走完整 Server_Reload 校验链。 */
 	void DebugTriggerReload();
 
+	/**
+	 * 调试用（仅服务器执行）：强制将本角色生命归零并进入死亡流程。
+	 * 用于在单进程 PIE 下验证死亡相关清理（如换弹中断），无需真实对枪。
+	 * @return 成功进入死亡流程返回 true；非服务器或角色已死亡返回 false。
+	 */
+	bool DebugKillSelf();
+
+	/**
+	 * 调试用（仅服务器执行）：将本角色恢复为满血存活。
+	 * 仅重置生命值与存活位，不重置弹药与位置（重生调度属 F06-04）。
+	 * @return 成功复活返回 true；非服务器或角色已存活返回 false。
+	 */
+	bool DebugReviveSelf();
 private:
 
 	/** 本地调试用的 ShotId 计数器。 */
