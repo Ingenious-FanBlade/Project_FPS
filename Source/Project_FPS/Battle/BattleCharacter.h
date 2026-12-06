@@ -51,6 +51,10 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Battle|Input")
 	UInputAction* SprintAction;
 
+	/** 换弹输入动作（/Game/Input/Actions/IA_Reload）。F05-05 使用，需在 IMC 中映射到 R 键。 */
+	UPROPERTY(EditAnywhere, Category = "Battle|Input")
+	UInputAction* ReloadAction;
+
 	/** 出生装备的武器配置。为空时不发枪。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Battle|Weapon")
 	TObjectPtr<UBattleWeaponDefinition> WeaponDefinition;
@@ -380,6 +384,14 @@ protected:
 
 	/** 当前换弹请求编号，用于 Multicast 与日志关联。 */
 	int32 ActiveReloadRequestId = -1;
+
+	/** 本地换弹请求编号计数器，每次按下换弹键递增，保证服务端幂等去重可通过。 */
+	int32 LocalReloadRequestIdCounter = 0;
+
+protected:
+
+	/** 本地输入：按下换弹键。生成递增请求编号并提交 Server_Reload。 */
+	void Input_Reload();
 
 public:
 

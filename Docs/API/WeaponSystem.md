@@ -378,6 +378,25 @@
 
 `BattleTestReload`：位于 `ABattlePlayerController`，经 `GetPawn<ABattleCharacter>()->DebugTriggerReload()` 发送一次换弹请求，`ReloadRequestId` 按内存递增。
 
+#### 客户端换弹输入（R 键）
+
+`ABattleCharacter` 中实现，无需蓝图连线：
+
+| 项 | 内容 |
+| --- | --- |
+| 输入动作字段 | `ReloadAction`（`UInputAction*`，`EditAnywhere`） |
+| 资产路径 | `/Game/Input/Actions/IA_Reload`（需在编辑器创建） |
+| 绑定 | `SetupPlayerInputComponent` 中 `Started` → `ABattleCharacter::Input_Reload()` |
+| 映射 | 需在输入映射上下文中把 `IA_Reload` 绑定到 `R` 键 |
+
+`Input_Reload` 行为：
+
+1. 局部递增 `LocalReloadRequestIdCounter` 生成 `ReloadRequestId`，保证服务端幂等去重可通过。
+2. 从复制的 `ABattleGameState` 读取 `RoundId`；未同步（`<= 0`）时记录日志并放弃，不发送无效请求。
+3. 客户端调用 `Server_Reload(RoundId, 0, ReloadRequestId)`；服务器主机直接调用 `_Implementation`。
+
+资产缺失时：`SetupPlayerInputComponent` 打印 `Warning` 并跳过绑定，不影响其他输入。
+
 ### 9.3 服务端校验链
 
 | # | 校验 | 条件 | 拒绝原因码 |
@@ -493,6 +512,7 @@ M1／S3 阶段规则由 C++ 实现。Lua 规则接入点（开火、换弹、伤
 | 2026-12-03 | F05-04 与 F06-01 联调完成并验收：服务器射线命中后经 `ApplyDamageEntry` 真实扣血，生命归零后死亡判定生效 | 无接口变化；`FBattleShotResult` 契约与 `ApplyDamageEntry` 签名沿用既有约定 | UE 5.8.4 Editor 构建及双客户端 PIE 通过；开火、扣血、死亡与拒绝路径均已观察 |
 | 2026-12-03 | M2 F05-03 完善"拒绝上一局请求"验证：新增 `BattleForceNewRound` 强制推进回合，`BattleTestFire` 增加 `RoundIdOffset` 参数以稳定复现 `StaleRound` | `BattleTestFire(int32 Count = 1, int32 RoundIdOffset = 0)`；`DebugTriggerFire(int32 RoundIdOffset = 0)`；新增 `BattleForceNewRound`／`Server_BattleForceNewRound`。默认行为不变 | 待编译与 PIE 验证 |
 | 2026-12-03 | 换弹校验链第 5 步改用独立的 `CanReload`（原复用 `CanAttack`） | 新增 `ABattleGameMode::CanReload`；当前取值与 `CanAttack` 相同，行为不变，但两套许可从此解耦 | 待编译验证 |
+| 2026-12-06 | 新增客户端换弹输入：`ReloadAction` 字段、`SetupPlayerInputComponent` 绑定、`Input_Reload` 生成递增 `ReloadRequestId` | 新增 `ABattleCharacter::ReloadAction`、`Input_Reload`、`LocalReloadRequestIdCounter`；需在编辑器创建 `/Game/Input/Actions/IA_Reload` 并在 IMC 映射到 `R` | 待编译与 PIE 验证（需先创建资产与映射） |
 | 2026-11-15 | 新增 F05-04 服务器权威射线与命中解析：`GetServerShotOrigin`／`GetServerShotDirection`、`ECC_Visibility` 单线检测、`FBattleShotResult` 参数准备、F06 伤害提交占位；`FBattleShotResult` 定义于 `BattleTypes.h` | 新增 `FBattleShotResult`（跨 F05／F06 契约，未复制）；`ABattleCharacter` 新增两个 protected 查询函数；`PerformAuthoritativeShot` 由空实现变为射线实现；RPC 签名与校验链不变 | C++ 编译与仓库文本检查待执行；命中日志待验证 |
 | 2026-11-15 | 新增 F05-05 换弹与中断：`Server_Reload` 可靠 RPC、10 项校验链、TimerManager 计时、换满为止的弹药转移、`InterruptReload`、`Multicast_ReloadEffect`、`BattleTestReload` 调试命令；`ConsumeAmmo` 增加换弹期防御 | 新增 `Server_Reload`／`Multicast_ReloadEffect`／`Server_Reload_Validate`／`InterruptReload`；组件新增 `BeginReload`／`CompleteReload`／`CancelReload`／`RecordAcceptedReload`／`GetLastAcceptedReloadId`；拒绝原因码追加三项；开火链未改动 | C++ 编译与仓库文本检查待执行；换弹与中断待 `BattleTestReload` 验证 |
 | 2026-11-24 | F04-04 在开火校验链第 11 步新增冲刺互斥（射速后、去重前），拒绝码 `Sprinting`；校验链由 13 项扩为 14 项 | 新增拒绝原因 `Sprinting`；开火链新增一步，其余顺序不变；冲刺契约见 [CharacterMovement.md](CharacterMovement.md) | C++ 编译与仓库文本检查待执行；冲刺中开火拒绝待验证 |
