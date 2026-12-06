@@ -163,6 +163,18 @@ void ABattleCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCom
 		UE_LOG(LogProject_FPS, Warning, TEXT("%s: failed to load IA_Sprint; sprint input will not bind."), *GetName());
 	}
 
+	// 换弹动作需要在编辑器中新建 /Game/Input/Actions/IA_Reload 并在 IMC 中映射到 R 键。
+	if (!ReloadAction)
+	{
+		ReloadAction = LoadObject<UInputAction>(nullptr, TEXT("/Game/Input/Actions/IA_Reload.IA_Reload"));
+	}
+	if (!ReloadAction)
+	{
+		UE_LOG(LogProject_FPS, Warning,
+			TEXT("%s: failed to load IA_Reload; reload input will not bind. Create /Game/Input/Actions/IA_Reload and map it in the input context."),
+			*GetName());
+	}
+
 	// 基类负责移动、观察与跳跃的绑定。
 	Super::SetupPlayerInputComponent(PlayerInputComponent);
 
@@ -174,9 +186,15 @@ void ABattleCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCom
 			EnhancedInputComponent->BindAction(SprintAction, ETriggerEvent::Started, this, &ABattleCharacter::Input_StartSprint);
 			EnhancedInputComponent->BindAction(SprintAction, ETriggerEvent::Completed, this, &ABattleCharacter::Input_StopSprint);
 		}
+
+		// 换弹绑定：按下即提交一次换弹请求。
+		if (IsValid(ReloadAction))
+		{
+			EnhancedInputComponent->BindAction(ReloadAction, ETriggerEvent::Started, this, &ABattleCharacter::Input_Reload);
+		}
 	}
 
-	// TODO(S3-F02/F05-02): 绑定 FireAction 到本地开火流程。
+	// TODO(S3-F02/F05-02): 开火输入当前由 BP_BattleCharacter 蓝图绑定，C++ 侧未绑定 FireAction。
 }
 
 void ABattleCharacter::EquipFromDefinition()
@@ -682,6 +700,51 @@ void ABattleCharacter::EndPlay(EEndPlayReason::Type EndPlayReason)
 	}
 
 	Super::EndPlay(EndPlayReason);
+}
+
+void ABattleCharacter::Input_Reload()
+{
+	// 服务器主机（Listen Server）直接走服务器实现，客户端走 RPC。
+	if (HasAuthority())
+	{
+		// 服务器本地输入：自行生成请求编号。
+		const int32 ReloadRequestId = ++LocalReloadRequestIdCounter;
+
+		int32 ClientRoundId = 0;
+		if (const ABattleGameState* BattleGameState = GetWorld() ? GetWorld()->GetGameState<ABattleGameState>() : nullptr)
+		{
+			ClientRoundId = BattleGameState->GetRoundIdentity().RoundId;
+		}
+
+		Server_Reload_Implementation(ClientRoundId, 0, ReloadRequestId);
+		return;
+	}
+
+	if (!IsLocallyControlled())
+	{
+		return;
+	}
+
+	// 换弹请求编号必须在本地严格递增，否则会被服务端的幂等去重静默丢弃。
+	const int32 ReloadRequestId = ++LocalReloadRequestIdCounter;
+
+	// RoundId 必须取自复制的 GameState；GameMode 仅存在于服务器。
+	const UWorld* World = GetWorld();
+	const ABattleGameState* BattleGameState = World ? World->GetGameState<ABattleGameState>() : nullptr;
+	if (!BattleGameState)
+	{
+		UE_LOG(LogProject_FPS, Warning, TEXT("%s: reload ignored, BattleGameState not available."), *GetName());
+		return;
+	}
+
+	const int32 ClientRoundId = BattleGameState->GetRoundIdentity().RoundId;
+	if (ClientRoundId <= 0)
+	{
+		UE_LOG(LogProject_FPS, Warning, TEXT("%s: reload ignored, RoundId not replicated yet."), *GetName());
+		return;
+	}
+
+	Server_Reload(ClientRoundId, 0, ReloadRequestId);
 }
 
 bool ABattleCharacter::Server_Reload_Validate(int32 ClientRoundId, int32 ClientLifeId, int32 ReloadRequestId)
