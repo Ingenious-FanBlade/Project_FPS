@@ -11,7 +11,7 @@
 | 角色移动与行为限制（F04-02 / F04-04） | [CharacterMovement.md](CharacterMovement.md) | 已实现冲刺复制与本地预测、服务器权威速度与位移校验、阶段移动门控、冲刺／开火互斥及离开 `InProgress` 时的清理。Battle 角色蓝图配置输入、网格和第一人称摄像机。自定义移动预测回滚、远端平滑调优与死亡限制待实现 |
 | 生命与重生（F06） | [HealthAndRespawn.md](HealthAndRespawn.md) | 已确定 F06-01 客户端所需的只读生命状态契约，并实现 HUD 无权威快照时的 `-- / --` 显示；服务器生命组件、Controller 正式绑定、伤害、死亡、重生和保护尚未实现 |
 | 战斗 HUD 与反馈（F09-01 / F09-03） | [BattleHUD.md](BattleHUD.md) | F09-01 已接入 F05 权威弹药与换弹状态；F09-03 显示入口已迁移到正式 Battle 控制器，命中、生命、死亡与保护数据仍待 F06，联机验收未完成 |
-| 生命与伤害（F06-01） | [HealthAndDamage.md](HealthAndDamage.md) | 已实现权威生命、存活状态与伤害入口，基础扣血验证通过 |
+| 生命与伤害（F06-01 / F06-02） | [HealthAndDamage.md](HealthAndDamage.md) | F06-01 已实现权威生命与伤害入口。F06-02 已实现敌我过滤与重生保护规则，C++ 兜底并预留 Lua 覆写钩子。独立服务器联调待验证 |
 
 ## 说明
 

@@ -69,15 +69,12 @@ void ABattleCharacter::BeginPlay()
 		// F06-01: 权威生命期状态初始化
 		CurrentHealth = MaxHealth;
 		bIsAlive = true;
+
+		// F06-02: 记录重生保护起点（玩法设计第 5 节：出生后 1.5 秒保护）
+		BeginSpawnProtection();
 	}
 }
 
-void ABattleCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
-{
-	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-	DOREPLIFETIME(ABattleCharacter, CurrentHealth);
-	DOREPLIFETIME(ABattleCharacter, bIsAlive);
-}
 
 void ABattleCharacter::OnRep_CurrentHealth()
 {
@@ -92,20 +89,108 @@ void ABattleCharacter::ApplyDamageEntry(const FBattleShotResult& ShotResult)
 	// 2. 存活状态前置校验
 	if (!bIsAlive || CurrentHealth <= 0.0f) return;
 
-	// TODO(F06-02): 在此接入 Lua 决策（敌我过滤、重生保护）。
-	// 当前阶段 (F06-01) 仅执行基础扣血。
+	// 3. 规则决策：敌我过滤与重生保护。C++ 默认实现，Lua 可覆写。
+	const FDamageDecision Decision = DecideDamage(ShotResult);
+	if (!Decision.bAllowDamage)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[F06] %s damage rejected: %s"),
+			*GetName(), *Decision.RejectReason);
+		return;
+	}
 
-	// 3. 权威扣血
+	// 4. 权威扣血
 	CurrentHealth = FMath::Clamp(CurrentHealth - ShotResult.FinalDamage, 0.0f, MaxHealth);
 
 	UE_LOG(LogTemp, Warning, TEXT("[F06] %s took %.1f damage, HP: %.1f"), *GetName(), ShotResult.FinalDamage, CurrentHealth);
 
-	// 4. 死亡触发
+	// 5. 死亡触发
 	if (CurrentHealth <= 0.0f)
 	{
 		bIsAlive = false;
 		HandleDeath(); // F06-03 实现具体逻辑
 	}
+}
+
+FDamageDecision ABattleCharacter::DecideDamage_Implementation(const FBattleShotResult& ShotResult) {
+	FDamageDecision Decision;
+
+	// 1. 敌我过滤（玩法设计第 4 节：友军伤害关闭）
+	//    Shooter 为空视为环境伤害，不做敌我过滤，由 F06 环境死亡规则处理。
+	const ABattleCharacter* ShooterCharacter = Cast<ABattleCharacter>(ShotResult.Shooter);
+	const ABattleCharacter* VictimCharacter = Cast<ABattleCharacter>(ShotResult.Victim);
+	if (!VictimCharacter)
+	{
+		Decision.bAllowDamage = false;
+		Decision.RejectReason = TEXT("NoVictim");
+		return Decision;
+	}
+
+	if (ShooterCharacter && ShooterCharacter != VictimCharacter)
+	{
+		const ABattlePlayerState* ShooterPS = ShooterCharacter->GetPlayerState<ABattlePlayerState>();
+		const ABattlePlayerState* VictimPS = VictimCharacter->GetPlayerState<ABattlePlayerState>();
+		if (ShooterPS && VictimPS && ShooterPS->GetTeam() == VictimPS->GetTeam())
+		{
+			Decision.bAllowDamage = false;
+			Decision.RejectReason = TEXT("FriendlyFire");
+			return Decision;
+		}
+	}
+
+	// 2. 重生保护（玩法设计第 5 节：保护期内不能受伤）
+	if (IsSpawnProtected())
+	{
+		Decision.bAllowDamage = false;
+		Decision.RejectReason = TEXT("SpawnProtected");
+		return Decision;
+	}
+
+	return Decision;
+}
+
+bool ABattleCharacter::IsSpawnProtected() const
+{
+	if (SpawnProtectionEndTime <= 0.0)
+	{
+		return false;
+	}
+
+	const UWorld* World = GetWorld();
+	const double Now = World ? static_cast<double>(World->GetTimeSeconds()) : 0.0;
+	return Now < SpawnProtectionEndTime;
+}
+
+void ABattleCharacter::BeginSpawnProtection()
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	const UWorld* World = GetWorld();
+	const double Now = World ? static_cast<double>(World->GetTimeSeconds()) : 0.0;
+	SpawnProtectionEndTime = Now + static_cast<double>(SpawnProtectionDuration);
+
+	UE_LOG(LogTemp, Warning, TEXT("[F06] %s spawn protection begins (%.2fs)."),
+		*GetName(), SpawnProtectionDuration);
+}
+
+void ABattleCharacter::EndSpawnProtection(const FString& Reason)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	if (SpawnProtectionEndTime <= 0.0)
+	{
+		return;
+	}
+
+	SpawnProtectionEndTime = 0.0;
+
+	UE_LOG(LogTemp, Warning, TEXT("[F06] %s spawn protection ended: %s."),
+		*GetName(), *Reason);
 }
 
 void ABattleCharacter::HandleDeath()
@@ -859,15 +944,18 @@ void ABattleCharacter::Multicast_ReloadEffect_Implementation(int32 ReloadRequest
 
 //~End F05-05
 
-//~Begin F04-04 冲刺与移动门控
-
 void ABattleCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
-	// 冲刺状态需要让所有客户端看到（远端角色表现）。
+	// F06 生命
+	DOREPLIFETIME(ABattleCharacter, CurrentHealth);
+	DOREPLIFETIME(ABattleCharacter, bIsAlive);
+
+	// F04 冲刺
 	DOREPLIFETIME(ABattleCharacter, bIsSprinting);
 }
+
 
 void ABattleCharacter::Input_StartSprint()
 {
