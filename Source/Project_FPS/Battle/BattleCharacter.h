@@ -18,6 +18,24 @@ class UInputComponent;
 struct FBattleShotResult;
 
 /**
+ * 伤害决策结果。C++ 默认实现按玩法规则填充；
+ * Lua 可覆写 DecideDamage 返回自定义结果。
+ */
+USTRUCT(BlueprintType)
+struct FDamageDecision
+{
+	GENERATED_BODY()
+
+	/** 是否允许本次伤害提交。false 时 ApplyDamageEntry 直接返回。 */
+	UPROPERTY(BlueprintReadWrite, Category = "Battle|Health")
+	bool bAllowDamage = true;
+
+	/** 拒绝原因，仅用于日志诊断，不参与逻辑。 */
+	UPROPERTY(BlueprintReadWrite, Category = "Battle|Health")
+	FString RejectReason;
+};
+
+/**
  * 正式对战角色（F04／F05 的宿主）。
  *
  * 基类为 AProject_FPSCharacter，避免继承性模板角色的重生计时器、队伍字节与
@@ -220,7 +238,7 @@ public:
 	/**
 	 * 统一伤害入口。
 	 * 执行端：仅服务器。
-	 * 负责存活校验与权威扣血；敌我过滤与保护机制由 F06-02 接入 Lua 决策。
+	 * 负责存活校验、规则决策与权威扣血。
 	 *
 	 * @param ShotResult 由 F05-04 射线解析后构造的命中结果
 	 */
@@ -242,6 +260,47 @@ public:
 	bool GetIsAlive() const { return bIsAlive; }
 
 	//~End F06-01 生命与伤害
+
+public:
+
+	//~Begin F06-02 伤害规则
+
+	/**
+	 * 伤害规则决策钩子。执行端：仅服务器。
+	 * 默认实现执行敌我过滤与重生保护判定（玩法设计 4/5 节）。
+	 * Lua 侧可覆写以接入更复杂的规则；C++ 只消费返回结果并提交扣血。
+	 *
+	 * @param ShotResult 本次命中结果
+	 * @return 是否允许提交伤害
+	 */
+	UFUNCTION(BlueprintNativeEvent, Category = "Battle|Health")
+	FDamageDecision DecideDamage(const FBattleShotResult& ShotResult);
+	virtual FDamageDecision DecideDamage_Implementation(const FBattleShotResult& ShotResult);
+
+	/** 返回重生保护是否仍在生效。两端可读，供 F09 显示保护提示。 */
+	UFUNCTION(BlueprintPure, Category = "Battle|Health")
+	bool IsSpawnProtected() const;
+
+protected:
+
+	/** 重生保护结束的服务器时间（秒）。<= 0 表示未设置或已失效。 */
+	UPROPERTY(BlueprintReadOnly, Category = "Battle|Health")
+	double SpawnProtectionEndTime = 0.0;
+
+	/**
+	 * 开始重生保护。执行端：仅服务器。
+	 * F06-02 在角色出生时调用；F06-04 重生时复用；F06-05 负责主动攻击后取消。
+	 */
+	void BeginSpawnProtection();
+
+	/** 结束重生保护。执行端：仅服务器。供 F06-05 主动攻击取消时调用。 */
+	void EndSpawnProtection(const FString& Reason);
+
+	/** 重生保护时长（秒）。玩法设计第 5 节：1.5 秒。 */
+	UPROPERTY(EditDefaultsOnly, Category = "Battle|Health")
+	float SpawnProtectionDuration = 1.5f;
+
+	//~End F06-02 伤害规则
 
 public:
 
