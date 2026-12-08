@@ -3,12 +3,18 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Battle/BattleTypes.h"
 #include "Project_FPSPlayerController.h"
 #include "BattlePlayerController.generated.h"
 
+class ABattleCharacter;
+class ABattleGameState;
+class AGameStateBase;
 class UBattleHUDWidget;
+class UBattleMenuWidget;
 class UBattleWeaponComponent;
 class UShooterBulletCounterUI;
+class UWorld;
 
 /**
  * 正式对战玩家控制器（F08-01 的连接宿主）。
@@ -29,6 +35,19 @@ public:
 
 	/** Constructor */
 	ABattlePlayerController();
+
+	virtual bool IsMoveInputIgnored() const override;
+	virtual bool IsLookInputIgnored() const override;
+
+	/** Local input gate shared by the menu and the owning pawn's input handlers. */
+	UFUNCTION(BlueprintPure, Category = "Battle Menu")
+	bool IsBattleMenuBlockingInput() const { return BattleMenu != nullptr || bLeavingBattle; }
+
+	UFUNCTION(BlueprintCallable, Category = "Battle Menu")
+	void CloseBattleMenu();
+
+	UFUNCTION(BlueprintCallable, Category = "Battle Menu")
+	void ConfirmLeaveBattle();
 
 public:
 
@@ -71,11 +90,15 @@ public:
 	/**
 	 * 本地调试命令：模拟一次开火请求，走完整 Server_Fire 校验链。
 	 *
+	 * @param Count         发送次数，限制在 1..32。
+	 * @param RoundIdOffset 提交时对当前 RoundId 施加的偏移（默认 0）。
+	 *                      传 -1 可稳定复现 `StaleRound`，用于验证拒绝上一局请求。
+	 *
 	 * Exec 放在 PlayerController 上才能在窗口控制台被直接接收（Pawn 不是命令接收者）。
 	 * 实现仅在非 Shipping 构建中提供（见 BattlePlayerController.cpp）。
 	 */
 	UFUNCTION(Exec)
-	void BattleTestFire(int32 Count = 1);
+	void BattleTestFire(int32 Count = 1, int32 RoundIdOffset = 0);
 
 	/** 本地调试命令：模拟一次换弹请求，走完整 Server_Reload 校验链。 */
 	UFUNCTION(Exec)
@@ -93,18 +116,54 @@ public:
 	UFUNCTION(Exec)
 	void BattleTestPhase(int32 PhaseValue);
 
+	/**
+	 * 本地调试命令：强制当前角色死亡，用于验证死亡清理（如换弹中断）。
+	 * 任意窗口可执行：客户端调用会经 Server RPC 转发到服务器执行。
+	 */
+	UFUNCTION(Exec)
+	void BattleTestKillSelf();
+
+	/** 调试用：客户端请求服务器强制击杀自身角色。 */
+	UFUNCTION(Server, Reliable)
+	void Server_BattleTestKillSelf();
+
+	/**
+	 * 本地调试命令：把当前角色恢复为满血存活，便于反复测试死亡相关逻辑。
+	 * 任意窗口可执行：客户端调用会经 Server RPC 转发到服务器执行。
+	 */
+	UFUNCTION(Exec)
+	void BattleTestRevive();
+
+	/** 调试用：客户端请求服务器复活自身角色。 */
+	UFUNCTION(Server, Reliable)
+	void Server_BattleTestRevive();
+
 	/** 调试用：客户端请求服务器切换比赛阶段。 */
 	UFUNCTION(Server, Reliable)
 	void Server_BattleTestPhase(int32 PhaseValue);
+
+	/**
+	 * 本地调试命令：强制服务器推进到下一局（RoundId +1），用于验证拒绝上一局请求。
+	 * 任意窗口可执行：客户端调用会经 Server RPC 转发到服务器执行。
+	 */
+	UFUNCTION(Exec)
+	void BattleForceNewRound();
+
+	/** 调试用：客户端请求服务器推进回合。 */
+	UFUNCTION(Server, Reliable)
+	void Server_BattleForceNewRound();
 
 protected:
 
 	virtual void BeginPlay() override;
 	virtual void EndPlay(EEndPlayReason::Type EndPlayReason) override;
+	virtual void PreClientTravel(const FString& PendingURL, ETravelType TravelType, bool bIsSeamlessTravel) override;
+	virtual void NotifyLoadedWorld(FName WorldPackageName, bool bFinalDest) override;
 	virtual void SetupInputComponent() override;
 	virtual void OnPossess(APawn* InPawn) override;
 	virtual void OnUnPossess() override;
 	virtual void OnRep_Pawn() override;
+	virtual void AcknowledgePossession(APawn* P) override;
 
 	/**
 	 * 输入映射上下文与触控控件由父类 AProject_FPSPlayerController 提供
@@ -131,11 +190,14 @@ protected:
 	/** 确保本地玩家创建且仅创建一个 Battle HUD。 */
 	void EnsureBattleHUD();
 
-	/** 将正式 Battle Pawn 的拥有者可见武器状态接入 HUD。 */
+	/** 将当前正式 Battle Pawn 的生命和武器状态接入本地 HUD。 */
 	void RefreshPawnBinding();
 
-	/** 解除旧 Pawn 与武器组件绑定并停止换弹进度刷新。 */
+	/** 解除旧 Pawn 的生命与武器绑定，清除生命显示并停止换弹进度刷新。 */
 	void UnbindFromBattlePawn();
+
+	/** 读取当前绑定角色的权威血量并刷新现有 HUD。 */
+	void HandleCurrentHealthChanged();
 
 	/** 从武器组件读取同一帧完整快照并刷新弹药与换弹显示。 */
 	void HandleWeaponStateChanged();
@@ -150,7 +212,28 @@ protected:
 	UFUNCTION()
 	void HandleBoundPawnDestroyed(AActor* DestroyedActor);
 
-	TWeakObjectPtr<APawn> BoundBattlePawn;
+	TWeakObjectPtr<ABattleCharacter> BoundBattlePawn;
 	TWeakObjectPtr<UBattleWeaponComponent> BoundWeaponComponent;
 	FTimerHandle ReloadHUDTimer;
+
+private:
+	void OpenBattleMenu();
+
+	UPROPERTY(Transient)
+	TObjectPtr<UBattleMenuWidget> BattleMenu;
+
+	bool bLeavingBattle = false;
+
+	void BindMatchPhaseHUD();
+	void UnbindMatchPhaseHUD();
+	void BindMatchPhaseGameState(AGameStateBase* GameState);
+	void RefreshMatchPhaseHUD();
+
+	UFUNCTION()
+	void HandleMatchPhaseChanged(EBattleMatchPhase NewPhase);
+
+	TWeakObjectPtr<UWorld> MatchPhaseWorld;
+	TWeakObjectPtr<ABattleGameState> MatchPhaseGameState;
+	FDelegateHandle GameStateSetHandle;
+	FTimerHandle MatchCountdownHUDTimer;
 };

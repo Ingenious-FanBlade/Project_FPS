@@ -7,10 +7,10 @@
 - 实现状态：
   - **F05-01 已实现**：数据资产定义、角色 `bReplicates`、服务器出生装备、权威弹药初始化。
   - **F05-03 已实现**：`Server_Fire` 不可靠 RPC、14 项校验链、权威扣弹、表现通知占位。
-  - **F05-04 已实现（部分）**：服务器权威射线与命中解析、`FBattleShotResult` 参数准备；伤害提交待 F06。
+  - **F05-04 已实现（部分）**：服务器权威射线与命中解析、`FBattleShotResult` 构造及伤害入口调用已接入；当前调用对象仍为射击者，命中目标扣血待修正。
   - **F05-05 已实现**：`Server_Reload` 可靠 RPC、10 项校验链、服务端计时、弹药转移、中断接口。
 - **F05-02 部分接入**：拥有者客户端单发、按住连发与第一人称开火和换弹动画，双客户端画面待验证。
-- **未实现**：伤害提交与友军过滤（F06）、LifeId 校验（F06）、死亡触发的换弹中断（F06）。
+- **未实现**：友军过滤（F06-02）、LifeId 校验（F06-04）、死亡触发的换弹中断（F06-03）。
 - 调用方：服务器 `ABattleCharacter` 自身在出生时装备；开火与换弹请求由拥有者客户端经 RPC 提交。
 - 执行端：武器生成、弹药初始化、开火校验、射线判定与换弹计时**仅服务器**；弹药状态与表现按拥有者／广播复制。
 - 设计依据：[玩法设计第 4 节战斗数值与判定](../Design/01-gameplay.md#4-战斗数值与判定)、[服务端设计第 4 节操作请求与同步](../Design/03-server.md#4-操作请求与同步)、[总览 F05](../Design/00-overview.md#63-可认领的功能与模块清单)。
@@ -101,7 +101,7 @@
 
 ## 5. 初始化装配时序
 
-默认对战角色 `BP_BattleCharacter` 将 `WeaponDefinition` 指向 `DA_Rifle`。地图的 GameMode 蓝图与原生联调入口默认使用同一角色蓝图。配置方法见[比赛状态](MatchState.md#7-激活方式)。
+`Lvl_FirstPerson` 使用 `/Game/Characters/BP_BattleCharacter`，本次双客户端 PIE 中步枪的基础伤害为 25。原生 GameMode 的回退角色配置为 `/Game/Battle/BP_BattleCharacter`。两处角色都继承 `ABattleCharacter` 的服务器胶囊射线配置。激活方式见[比赛状态](MatchState.md#7-激活方式)。
 
 | 步骤 | 位置 | 执行端 | 条件 | 行为 |
 | --- | --- | --- | --- | --- |
@@ -135,8 +135,8 @@
 | --- | --- | --- |
 | F05-02 | `BP_BattleCharacter.lua` 的 `FirePressed`、`FireReleased`、`ReloadPressed` | 本地开火输入和第一人称动画已接入，双客户端画面待验证。第三人称步枪左手握持 IK 已接入 |
 | F05-03 | `Server_Fire`、权威弹药校验与扣减、ShotId 去重 | 已实现；LifeId 校验待 F06 |
-| F05-04 | 服务器射线、`FBattleShotResult`、拥有者弹药 HUD 刷新 | 射线和 HUD 已实现；伤害提交待 F06 |
-| F05-05 | `Server_Reload`、权威计时与弹药转移、拥有者换弹 HUD | 已实现；死亡／比赛结束中断触发分别待 F06／F08 |
+| F05-04 | 服务器射线、`FBattleShotResult`、拥有者弹药 HUD 刷新 | 射线和 HUD 已实现；伤害入口已调用，命中目标扣血待修正 |
+| F05-05 | `Server_Reload`、权威计时与弹药转移、拥有者换弹 HUD | 已实现，离开 `InProgress` 时主动中断；死亡触发待 F06-03 |
 
 约束：
 
@@ -163,7 +163,7 @@
 ### 7.1 实现状态
 
 - 已实现：`Server_Fire` 请求入口、14 项校验链、权威扣弹、`Multicast_FireEffect` 表现通知（当前仅日志）、服务器射线查询。
-- **未实现**：伤害提交与 LifeId 校验（F06）。
+- 权威存活校验已接入。LifeId 校验待 F06-04。
 - 执行端：`Server_Fire` 只在服务器执行；`Multicast_FireEffect` 在服务器与所有客户端执行。
 
 ### 7.2 RPC 契约
@@ -200,11 +200,11 @@
 
 #### 调试命令（仅非 Shipping 构建）
 
-`BattleTestFire [Count]`：`UFUNCTION(Exec)`，位于 **`ABattlePlayerController`**。
+`BattleTestFire [Count] [RoundIdOffset]`：`UFUNCTION(Exec)`，位于 **`ABattlePlayerController`**。
 
 - 位置说明：`Exec` 必须放在 `PlayerController` 上，窗口控制台才会接收；`APawn`／`ACharacter` 不是控制台命令接收者（放在角色上只会回显命令名，不会执行）。
-- 行为：先检查 `IsLocalController()`，再经 `GetPawn<ABattleCharacter>()` 取角色并调用 `ABattleCharacter::DebugTriggerFire()`；`Count` 限制在 `1..32`。
-- `ABattleCharacter::DebugTriggerFire()` 生成递增 `ShotId`、取当前 `RoundId`、`ClientLifeId` 传 `0`，调用 `Server_Fire` 入口。
+- 行为：先检查 `IsLocalController()`，再经 `GetPawn<ABattleCharacter>()` 取角色并调用 `ABattleCharacter::DebugTriggerFire(RoundIdOffset)`；`Count` 限制在 `1..32`。
+- `ABattleCharacter::DebugTriggerFire(RoundIdOffset)` 生成递增 `ShotId`、取当前 `RoundId` 并叠加 `RoundIdOffset`（默认 `0`）、`ClientLifeId` 传 `0`，调用 `Server_Fire` 入口。传 `-1` 用于验证 `StaleRound`。
 - 日志：全程使用 `LogTemp` 的 **`Warning`** 级别，确保控制台可见。关键日志点：
   - `TestFire: PC Called.`（PC 入口）
   - `DebugTriggerFire: Character called.`（角色入口）
@@ -225,7 +225,7 @@
 | 3 | RoundId | `ClientRoundId == GameState.RoundId` | `StaleRound` |
 | 4 | LifeId | **待 F06 接入后启用**；当前跳过 | — |
 | 5 | 阶段 | `ABattleGameMode::CanAttack(PlayerState)` | `PhaseDenied` |
-| 6 | 存活 | **占位为存活**，待 F06 提供权威存活状态 | `Dead`（当前不可达） |
+| 6 | 存活 | 读取 F06-01 的权威 `bIsAlive` | `Dead` |
 | 7 | 武器可用 | `WeaponComponent` 与 `GetCurrentWeapon()` 有效 | `NoWeapon` |
 | 8 | 换弹中 | `IsReloading()` 为真则拒绝 | `Reloading` |
 | 9 | 弹药 | `GetMagazineAmmo() > 0` | `NoAmmo` |
@@ -241,6 +241,22 @@
 
 - 射速校验使用 `World->GetTimeSeconds()`（服务器世界时间），与比赛计时基准分离；依据[服务端设计](../Design/03-server.md#7-频率与运行预算)"输入限流与武器射速规则分别负责请求预算和玩法条件，不互相替代"。
 - 拒绝日志使用 `Verbose` 级别，避免高频请求影响性能；不计入玩法统计。
+
+### 7.3.1 验证拒绝上一局请求（StaleRound）
+
+在 M2 地图重载（F08-05）完成前，使用调试命令强制推进回合，再发送携带旧 `RoundId` 的请求。
+
+| 步骤 | 命令 / 操作 | 预期 |
+| --- | --- | --- |
+| 1 | `BattleTestFire 1` | 正常开火，日志 `Client RoundId: N (actual N, offset 0)` 与 `Server expected RoundId: N, got: N` |
+| 2 | `BattleForceNewRound` | 服务器日志 `ForceAdvanceRound: RoundId N -> N+1, phase forced to InProgress.` |
+| 3 | `BattleTestFire 1 -1` | 客户端提交 `RoundId = N`（实际 `N+1` 偏移 -1），服务器拒绝 `reason=StaleRound` |
+| 4 | `BattleTestFire 1` | 恢复正常，日志 `Server expected RoundId: N+1, got: N+1` |
+
+- `BattleTestFire` 的第二个参数 `RoundIdOffset` 默认 `0`；传 `-1` 即稳定复现"客户端仍持有上一局 RoundId"的请求，不依赖复制竞态。
+- 该偏移仅用于调试验证，真实客户端始终从复制的 `ABattleGameState` 读取当前 RoundId。
+- 同一 `StaleRound` 规则同样适用于换弹（`Server_Reload` 第 3 步）。
+- 命令契约见[比赛状态](MatchState.md)第 5.1 节。
 
 ### 7.4 权威扣弹
 
@@ -274,7 +290,7 @@
 ### 8.1 实现状态
 
 - 已实现：服务器权威射线、命中解析、`FBattleShotResult` 参数准备、诊断日志。
-- **未实现**：伤害提交（F06）、友军过滤（F06-02）、距离衰减、部位倍率、命中反馈 Multicast（F09-03）。
+- 命中有效战斗角色时，在服务器调用该角色的 F06 伤害入口。友军过滤、距离衰减、部位倍率和命中反馈待接入。
 
 ### 8.2 射线参数
 
@@ -283,7 +299,7 @@
 | 起点 | 服务器第一人称相机位置；无相机时退化为角色位置 | **不采用客户端 `AimViewOrigin`**，依据[服务端设计](../Design/03-server.md#5-战斗校验)"射击起点由服务器构造，不能直接信任客户端任意坐标" |
 | 方向 | 控制器 `GetControlRotation()`；无控制器时用角色朝向 | **不采用客户端 `AimViewDir`** |
 | 终点 | `起点 + 方向 * MaxRange` | `MaxRange` 取自 `UBattleWeaponDefinition`，缺失时回退 `10000` cm |
-| 通道 | `ECC_Visibility` | 项目无自定义 `Weapon` 通道；`Projectile` 通道（`ECC_GameTraceChannel1`）为 `bTraceType=False`，不能用于射线 |
+| 通道 | `ECC_Visibility` | 服务器在 `ABattleCharacter::BeginPlay` 将角色胶囊的该通道响应设为 Block。场景仍按原 Visibility 响应遮挡，角色的 Camera 通道、对象类型和移动碰撞沿用原配置 |
 | 忽略 | `AddIgnoredActor(this)` | 忽略射击者自身 |
 | 查询参数 | `SCENE_QUERY_STAT(BattleAuthoritativeShot)` | 便于性能分析定位 |
 
@@ -293,7 +309,7 @@
 
 | 命中对象 | 判定 | 处理 |
 | --- | --- | --- |
-| `ABattleCharacter`（其他玩家） | `Cast<ABattleCharacter>` 成功且非自身 | 填充 `FBattleShotResult`，记录日志，TODO 提交 F06 |
+| `ABattleCharacter`（其他玩家） | `Cast<ABattleCharacter>` 成功且非自身 | 填充 `FBattleShotResult`，记录日志并调用命中角色的 F06 伤害入口 |
 | 非战斗 Actor（环境、道具） | 转换失败 | 只记日志，不产生伤害 |
 | 无命中 | `!bBlockingHit` | 记日志"no hit" |
 
@@ -308,7 +324,7 @@
 | `ShotId` | `int32` | 射击序号，关联表现与日志 |
 | `RoundId` | `int32` | 射击发生时的对局序号 |
 | `Shooter` | `AActor*` | 射击者 |
-| `Victim` | `AActor*` | 被击中的战斗角色，未命中为 `nullptr` |
+| `Victim` | `TObjectPtr<ABattleCharacter>` | 被击中的战斗角色，未命中为 `nullptr` |
 | `VictimLifeId` | `int32` | **待 F06 填充**，当前恒 `0` |
 | `BaseDamage` | `float` | 数据资产基础伤害 |
 | `FinalDamage` | `float` | 最终伤害，当前 = `BaseDamage` |
@@ -316,21 +332,11 @@
 | `HitLocation` | `FVector` | 命中点；未命中时为射线终点 |
 | `HitBoneName` | `FName` | 命中骨骼名，[预留] 首版不区分倍率 |
 
-### 8.5 为 F06 预留的伤害提交点
+### 8.5 F06 伤害入口调用
 
-`PerformAuthoritativeShot` 末尾保留：
+`PerformAuthoritativeShot` 确认 `Result.Victim` 有效后，通过 `Result.Victim->ApplyDamageEntry(Result)` 提交伤害。单次射线查询只处理首个阻挡命中，场景遮挡与落空均不提交玩家伤害。伤害入口契约见[生命与伤害](HealthAndDamage.md)。
 
-```cpp
-// TODO(F06): 在此调用 F06 的统一伤害提交接口，参数为 Result。
-```
-
-并输出 `Warning` 级日志 `TODO(F06) damage submission not implemented; no health changed.`。
-
-F06 接入要求：
-
-- 伤害入口负责**存活校验、重生保护、友军过滤、死亡唯一结算**，F05 不重复实现这些规则。
-- `Result.RoundId` 用于拒绝跨局迟到的伤害提交。
-- `Result.VictimLifeId` 需在 F06 提供 LifeId 后填充，用于拒绝旧生命期的伤害。
+友军过滤、重生保护、正式死亡事件以及伤害入口的 RoundId／LifeId 校验待后续实现。
 
 ### 8.6 反馈
 
@@ -342,7 +348,7 @@ F06 接入要求：
 
 - 已实现：`Server_Reload` 可靠 RPC、10 步校验链、服务端计时、弹药转移、中断接口 `InterruptReload`、`Multicast_ReloadEffect` 日志占位。
 - **拥有者本地表现**：`Content/Script/Client/Characters/BP_BattleCharacter.lua` 的 `ReloadPressed` 由本地 `R` 键触发。通过本地弹药和换弹状态检查后，在 `ABP_FP_Weapon_Battle` 的 `Arms` 槽播放 `MM_Rifle_Reload` 动态 Montage，按动画长度与 `GetWeaponReloadDuration()` 的比值设置播放速率，随后提交 `Server_Reload`。弹药和换弹进度以服务器复制的状态为准。联机画面待验证。[客户端换弹设计](../Design/02-client.md#换弹与手雷)
-- **未实现**：换弹音效、远端换弹动画和死亡触发的换弹中断（F06）。拥有者 HUD 进度已由 F09 接入，比赛阶段中断见第 9.5 节。
+- **未实现**：换弹音效、远端换弹动画。死亡触发的换弹中断已由 F05 侧补位实现（`HandleDeath` 调用 `InterruptReload("Death")`）；拥有者 HUD 进度已由 F09 接入，比赛阶段中断见第 9.5 节。
 
 ### 9.2 RPC 契约
 
@@ -372,6 +378,25 @@ F06 接入要求：
 
 `BattleTestReload`：位于 `ABattlePlayerController`，经 `GetPawn<ABattleCharacter>()->DebugTriggerReload()` 发送一次换弹请求，`ReloadRequestId` 按内存递增。
 
+#### 客户端换弹输入（R 键）
+
+`ABattleCharacter` 中实现，无需蓝图连线：
+
+| 项 | 内容 |
+| --- | --- |
+| 输入动作字段 | `ReloadAction`（`UInputAction*`，`EditAnywhere`） |
+| 资产路径 | `/Game/Input/Actions/IA_Reload`（需在编辑器创建） |
+| 绑定 | `SetupPlayerInputComponent` 中 `Started` → `ABattleCharacter::Input_Reload()` |
+| 映射 | 需在输入映射上下文中把 `IA_Reload` 绑定到 `R` 键 |
+
+`Input_Reload` 行为：
+
+1. 局部递增 `LocalReloadRequestIdCounter` 生成 `ReloadRequestId`，保证服务端幂等去重可通过。
+2. 从复制的 `ABattleGameState` 读取 `RoundId`；未同步（`<= 0`）时记录日志并放弃，不发送无效请求。
+3. 客户端调用 `Server_Reload(RoundId, 0, ReloadRequestId)`；服务器主机直接调用 `_Implementation`。
+
+资产缺失时：`SetupPlayerInputComponent` 打印 `Warning` 并跳过绑定，不影响其他输入。
+
 ### 9.3 服务端校验链
 
 | # | 校验 | 条件 | 拒绝原因码 |
@@ -380,8 +405,8 @@ F06 接入要求：
 | 2 | 幂等去重 | `ReloadRequestId <= LastAcceptedReloadId` → **静默丢弃** | — |
 | 3 | RoundId | `ClientRoundId == GameState.RoundId` | `StaleRound` |
 | 4 | LifeId | **待 F06 启用**，当前跳过 | — |
-| 5 | 阶段 | `ABattleGameMode::CanAttack(PlayerState)` | `PhaseDenied` |
-| 6 | 存活 | 占位为存活（F06 未实现） | `Dead`（不可达） |
+| 5 | 阶段 | `ABattleGameMode::CanReload(PlayerState)` | `PhaseDenied` |
+| 6 | 存活 | 读取 F06-01 的权威 `bIsAlive` | `Dead` |
 | 7 | 武器可用 | `WeaponComponent` 与当前武器有效 | `NoWeapon` |
 | 8 | 已在换弹 | `IsReloading()` 为真 | `AlreadyReloading` |
 | 9 | 弹匣已满 | `MagazineAmmo >= MagazineSize` | `MagazineFull` |
@@ -420,8 +445,29 @@ F06 接入要求：
 | 触发源 | 状态 |
 | --- | --- |
 | 角色 `EndPlay`（销毁、重生、切图） | **已实现** |
-| 死亡 | **未实现**，待 F06 调用 `InterruptReload` |
-| 比赛结束／阶段离开 `InProgress` | **已实现**：`ABattleCharacter::HandlePhaseExitActive` 调用 `InterruptReload("PhaseExit")`，见[角色移动与行为限制第 8 节](CharacterMovement.md) |
+| 死亡 | **已实现（F05 侧补位）**：`HandleDeath()` 调用 `InterruptReload("Death")`；`Server_Reload` 与 `Input_Reload` 均校验 `bIsAlive`。F06-03 完整实现时可沿用该入口 |
+| 比赛结束／阶段权限丢失 | **已实现**：`ABattleCharacter::HandlePhasePermissionLost` 调用 `InterruptReload("PhaseExit")`，见[角色移动与行为限制](CharacterMovement.md) |
+
+#### 死亡中断的验证命令
+
+`BattleTestKillSelf`（`ABattlePlayerController` 的 `Exec`，任意窗口可执行）：
+
+1. Server 窗口直接调用 `Server_BattleTestKillSelf`。
+2. Client 窗口经 Reliable Server RPC 转发。
+3. 服务器侧 `ABattleCharacter::DebugKillSelf()` 将 `CurrentHealth` 置 0、`bIsAlive` 置 false，广播生命变化后调用 `HandleDeath()`。
+
+推荐测试流程（单进程 PIE 即可）：按 R 开始换弹 → 控制台输入 `BattleTestKillSelf` → 观察 `reload interrupted RequestId=N reason=Death`，且 2 秒后弹药不恢复。
+
+`DebugKillSelf` 在角色已死亡或非服务器时直接返回 false 并记录日志，不会重复触发死亡。
+
+`BattleTestRevive`（`ABattlePlayerController` 的 `Exec`，任意窗口可执行）：把角色恢复为满血存活，**仅重置 `CurrentHealth` 与 `bIsAlive` 并广播**，不重置弹药与位置。用于死亡测试后继续其他测试，省去重开 PIE。
+
+| 命令 | 目标状态 | 重置范围 |
+| --- | --- | --- |
+| `BattleTestKillSelf` | `CurrentHealth=0`、`bIsAlive=false`，触发 `HandleDeath` | 生命、存活位 |
+| `BattleTestRevive` | `CurrentHealth=MaxHealth`、`bIsAlive=true` | 仅生命、存活位（不含弹药、位置） |
+
+两者在目标状态已满足时直接返回并记录日志，不重复执行。
 
 ### 9.6 与开火的关系
 
@@ -430,10 +476,10 @@ F06 接入要求：
 
 ### 9.7 M2 阶段的拒绝行为
 
-开火（`Server_Fire` 第 5 步）与换弹（`Server_Reload` 第 5 步）都调用 `ABattleGameMode::CanAttack`，该函数仅在 `InProgress` 阶段返回 `true`。因此 `Waiting`／`Countdown`／`Ended`／`Aborted`／`Resetting` 阶段的请求一律被拒绝，拒绝原因码为 `PhaseDenied`。
+开火（`Server_Fire` 第 5 步）调用 `ABattleGameMode::CanAttack`，换弹（`Server_Reload` 第 5 步）调用 `ABattleGameMode::CanReload`。两者当前都仅在 `InProgress` 阶段返回 `true`，因此 `Waiting`／`Countdown`／`Ended`／`Aborted`／`Resetting` 阶段的请求一律被拒绝，拒绝原因码为 `PhaseDenied`。
 
 - 拒绝发生在弹药、射速、换弹状态等检查**之前**，不消耗弹药、不改变状态。
-- 阶段进入 `Ended`／`Aborted`／`Resetting` 时，`ABattleCharacter::HandlePhaseExitActive` 会**主动中断进行中的换弹**，避免残留计时器在结算期间完成。
+- 阶段权限矩阵收紧时（如 `InProgress → Ended`、`Waiting → Countdown`），`ABattleCharacter::HandlePhasePermissionLost` 会**主动中断进行中的换弹**，避免残留计时器在结算期间完成。
 - 该行为已实现，不依赖 M2 阶段流转的细节；阶段流转本身由他人负责。
 
 ### 9.8 新增的服务器状态（不复制）
@@ -456,7 +502,7 @@ M1／S3 阶段规则由 C++ 实现。Lua 规则接入点（开火、换弹、伤
 | 开火请求与本地预测（F05-02） | 已接入单发、按住连发、本地开火 Montage 与 `ShotId` 生成（见第 6.1 节）。UE 独立进程模拟输入确认逐发扣弹和松开停火，双客户端实际输入与画面待验证 |
 | 权威开火校验与编号去重（F05-03） | **已实现**（见第 7 节）；LifeId 校验待 F06 |
 | 服务器射线与命中解析（F05-04） | **已实现**（见第 8 节）；起点与方向均取服务器数据 |
-| 伤害提交（F05-04 → F06） | **未实现**；`FBattleShotResult` 已备好，`PerformAuthoritativeShot` 末尾为 TODO 占位 |
+| 伤害提交（F05-04 → F06） | 已调用伤害入口；当前调用对象为射击者，命中目标扣血待修正 |
 | 友军过滤、距离衰减、部位倍率 | 未实现；属 F06-02 与玩法数值，F05 不重复实现 |
 | 命中反馈 Multicast | 未实现；属 F09-03，依赖 F06 权威伤害结果 |
 | `VictimLifeId` 填充 | 未实现；待 F06 提供 LifeId |
@@ -465,7 +511,7 @@ M1／S3 阶段规则由 C++ 实现。Lua 规则接入点（开火、换弹、伤
 | 拥有者 HUD 弹药与换弹进度 | **已实现代码接入**；2026-11-25 用户确认弹匣与备用弹药的双客户端 `COND_OwnerOnly` 隔离有效；换弹状态与进度、开火扣弹及换弹转移显示仍待分别验证 |
 | 死亡触发的换弹中断 | 未实现；`InterruptReload` 已提供，待 F06 调用 |
 | 阶段离开 `InProgress` 时的换弹中断 | **已实现**（见第 9.5 节）；联机行为待验证，正式结算流转待 M2 接入 |
-| 存活校验（F06） | 占位为存活，恒不拒绝 |
+| 存活校验（F06） | 开火已校验权威 `bIsAlive`；换弹仍使用存活占位 |
 | `Multicast_FireEffect` 的实际表现 | 当前仅日志，无声音／动画／枪口效果 |
 | `Multicast_ReloadEffect` 的实际表现 | 当前仅日志，无换弹动作 |
 | 武器 Actor 自身是否复制 | 默认 `BP_ShooterWeapon_Rifle` 已开启复制，客户端使用其第三人称网格读取左手握点。权威弹药由角色武器组件复制 |
@@ -482,6 +528,15 @@ M1／S3 阶段规则由 C++ 实现。Lua 规则接入点（开火、换弹、伤
 | --- | --- | --- | --- |
 | 2026-11-15 | 新建 F05-01：数据资产、武器组件、角色复制开启、出生装备与权威弹药初始化 | 新增 `UBattleWeaponDefinition`、`UBattleWeaponComponent`；`ABattleCharacter` 新增 `WeaponDefinition`／`WeaponComponent`／`EquipFromDefinition`；无 RPC | C++ 编译与仓库文本检查待执行；双端装备与弹药复制待验证 |
 | 2026-11-15 | 新增 F05-03 权威开火：`Server_Fire` 不可靠 RPC、13 项校验链、权威扣弹、`Multicast_FireEffect` 占位、`PerformAuthoritativeShot` 空实现、`BattleTestFire` 调试命令 | 新增 `Server_Fire`／`Multicast_FireEffect`／`Server_Fire_Validate`；`ConsumeAmmo`／`RecordAcceptedShot`／`ResetFireState`；`ClientLifeId` 参数已固定但暂不校验 | C++ 编译与仓库文本检查待执行；限流、去重、扣弹待 `BattleTestFire` 验证 |
+| 2026-12-03 | 将伤害提交给命中角色，服务器 Battle 胶囊阻挡 Visibility | `Victim` 的类型收窄为 `TObjectPtr<ABattleCharacter>`，RPC 签名及校验链沿用原约定 | UE 5.8.4 Editor 构建及双客户端 PIE 通过，运行结果见[生命与伤害](HealthAndDamage.md#6-变更记录) |
+| 2026-12-03 | 换弹校验链第 6 步存活检查由占位改为读取 F06-01 的 `bIsAlive`，与开火链保持一致 | 无签名变化；换弹请求在角色死亡后同样以 `Dead` 拒绝 | UE 5.8.4 Editor 构建通过；双客户端 PIE 验证开火扣血、死亡后拒绝开火与换弹 |
+| 2026-12-03 | F05-04 与 F06-01 联调完成并验收：服务器射线命中后经 `ApplyDamageEntry` 真实扣血，生命归零后死亡判定生效 | 无接口变化；`FBattleShotResult` 契约与 `ApplyDamageEntry` 签名沿用既有约定 | UE 5.8.4 Editor 构建及双客户端 PIE 通过；开火、扣血、死亡与拒绝路径均已观察 |
+| 2026-12-03 | M2 F05-03 完善"拒绝上一局请求"验证：新增 `BattleForceNewRound` 强制推进回合，`BattleTestFire` 增加 `RoundIdOffset` 参数以稳定复现 `StaleRound` | `BattleTestFire(int32 Count = 1, int32 RoundIdOffset = 0)`；`DebugTriggerFire(int32 RoundIdOffset = 0)`；新增 `BattleForceNewRound`／`Server_BattleForceNewRound`。默认行为不变 | 待编译与 PIE 验证 |
+| 2026-12-03 | 换弹校验链第 5 步改用独立的 `CanReload`（原复用 `CanAttack`） | 新增 `ABattleGameMode::CanReload`；当前取值与 `CanAttack` 相同，行为不变，但两套许可从此解耦 | 待编译验证 |
+| 2026-12-06 | 新增 `BattleTestRevive` 调试命令，把角色恢复为满血存活，便于反复测试死亡逻辑 | 新增 `ABattlePlayerController::BattleTestRevive`（Exec）与 `Server_BattleTestRevive`（Reliable Server RPC）、`ABattleCharacter::DebugReviveSelf()`（仅服务器）。仅重置生命与存活位，不改弹药与位置。玩法契约不变 | 待编译与 PIE 验证 |
+| 2026-12-06 | 新增 `BattleTestKillSelf` 调试命令，用于在单进程 PIE 下验证死亡触发的换弹中断 | 新增 `ABattlePlayerController::BattleTestKillSelf`（Exec）与 `Server_BattleTestKillSelf`（Reliable Server RPC）、`ABattleCharacter::DebugKillSelf()`（仅服务器）。玩法契约不变 | 待编译与 PIE 验证 |
+| 2026-12-06 | 死亡断换弹：`HandleDeath` 中断换弹；`Server_Reload` 第 2 步与 `Input_Reload` 增加 `bIsAlive` 校验 | 换弹校验链新增存活前置检查；死亡后 RPC 与输入均以 `Dead` 拒绝或忽略 | 待编译与 PIE 验证 |
+| 2026-12-06 | 新增客户端换弹输入：`ReloadAction` 字段、`SetupPlayerInputComponent` 绑定、`Input_Reload` 生成递增 `ReloadRequestId` | 新增 `ABattleCharacter::ReloadAction`、`Input_Reload`、`LocalReloadRequestIdCounter`；需在编辑器创建 `/Game/Input/Actions/IA_Reload` 并在 IMC 映射到 `R` | 待编译与 PIE 验证（需先创建资产与映射） |
 | 2026-11-15 | 新增 F05-04 服务器权威射线与命中解析：`GetServerShotOrigin`／`GetServerShotDirection`、`ECC_Visibility` 单线检测、`FBattleShotResult` 参数准备、F06 伤害提交占位；`FBattleShotResult` 定义于 `BattleTypes.h` | 新增 `FBattleShotResult`（跨 F05／F06 契约，未复制）；`ABattleCharacter` 新增两个 protected 查询函数；`PerformAuthoritativeShot` 由空实现变为射线实现；RPC 签名与校验链不变 | C++ 编译与仓库文本检查待执行；命中日志待验证 |
 | 2026-11-15 | 新增 F05-05 换弹与中断：`Server_Reload` 可靠 RPC、10 项校验链、TimerManager 计时、换满为止的弹药转移、`InterruptReload`、`Multicast_ReloadEffect`、`BattleTestReload` 调试命令；`ConsumeAmmo` 增加换弹期防御 | 新增 `Server_Reload`／`Multicast_ReloadEffect`／`Server_Reload_Validate`／`InterruptReload`；组件新增 `BeginReload`／`CompleteReload`／`CancelReload`／`RecordAcceptedReload`／`GetLastAcceptedReloadId`；拒绝原因码追加三项；开火链未改动 | C++ 编译与仓库文本检查待执行；换弹与中断待 `BattleTestReload` 验证 |
 | 2026-11-24 | F04-04 在开火校验链第 11 步新增冲刺互斥（射速后、去重前），拒绝码 `Sprinting`；校验链由 13 项扩为 14 项 | 新增拒绝原因 `Sprinting`；开火链新增一步，其余顺序不变；冲刺契约见 [CharacterMovement.md](CharacterMovement.md) | C++ 编译与仓库文本检查待执行；冲刺中开火拒绝待验证 |
@@ -495,3 +550,7 @@ M1／S3 阶段规则由 C++ 实现。Lua 规则接入点（开火、换弹、伤
 | 2026-12-02 | Battle 角色按住左键续发、松开停火，应用 `bFullAuto` 和 `FireInterval` | 本地开火增加松开入口和续发计时，对局内逐发提交原有 `Server_Fire`，服务端 RPC 与权威校验不变 | 仓库检查与 Lua 模拟通过。UE 5.8.3 独立进程模拟按住时权威弹匣从 30 发扣至 24 发，松开后保持 24 发。双客户端实际输入与画面待验证 |
 | 2026-12-02 | 第三人称步枪左手通过 FABRIK 对齐 `GripPoint_002` | 默认步枪开启 Actor 复制。新增动画蓝图握点偏移配置，复用现有出生装备与 RPC | UE 5.8.3 隔离项目重新编译角色、步枪及第三人称动画蓝图通过，并确认默认偏移、步枪复制和握点。仓库检查通过，隔离版双客户端画面待验证 |
 | 2026-12-02 | 保留第一人称握姿采样和步枪预览附件 | 对外契约不变。采样值用于角色蓝图调试，第三人称动画继续使用自身偏移配置 | 已核对资产中的采样字段、握点引用及预览附件，采样值与预览画面待验证 |
+
+### 2026-12-02 对局菜单接入
+
+F09-04 打开菜单时，拥有者的角色 Lua 清除连发定时器，并在菜单期间拒绝本地开火和换弹输入。关闭后须重新按下左键。已被服务端接受的换弹仍按原规则完成。对外契约不变，双客户端已验收（用户确认）。见[对局菜单与客户端退出](BattleMenu.md)。

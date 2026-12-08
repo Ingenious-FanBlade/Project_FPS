@@ -25,6 +25,11 @@ local function getLocalRoundId(self, requiredPhase)
         return
     end
 
+    local controller = self:GetController()
+    if not controller or controller:IsBattleMenuBlockingInput() then
+        return
+    end
+
     local state = Gameplay.GetGameState(self)
     if not state or (requiredPhase and state.MatchPhase ~= requiredPhase) then
         return
@@ -105,6 +110,10 @@ function M:FireReleased()
         System.K2_ClearAndInvalidateTimerHandle(self, self.AutoFireTimer)
         self.AutoFireTimer = nil
     end
+end
+
+function M:BP_ReleaseLocalBattleInput()
+    self:FireReleased()
 end
 
 function M:ContinueFiring()

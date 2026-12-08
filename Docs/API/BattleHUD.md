@@ -4,10 +4,11 @@
 
 本模块实现 F09-01 当前阶段范围内的准星、生命值与血条、弹匣／备用弹药、换弹状态与进度显示，并提供 F09-03 的命中、受伤、死亡倒计时及重生保护显示层。C++ 创建原生 UMG 布局并提供只显示数据的更新接口，Lua 负责正式数据与开发预览之间的显示流程。
 
-- 调用方：模板路径使用本地 `AShooterPlayerController`；正式 Battle 路径使用 `ABattlePlayerController`（见第 8 节），由武器复制状态和后续生命状态接收模块调用公开更新函数。
+- 调用方：模板路径使用本地 `AShooterPlayerController`；正式 Battle 路径使用 `ABattlePlayerController`（见第 8 节），由武器与角色权威血量接线调用公开更新函数。
 - 执行端：拥有本地玩家的客户端；Dedicated Server 不创建控件。
 - 权威归属：本模块没有玩法权威，不扣血、不消耗弹药、不决定换弹开始或完成，也不发送 RPC。
-- 当前实现：F09-03 原生控件、Lua 显示流程和本地预览已加入；正式 Battle 路径已接入 F05 拥有者可见的弹匣、备用弹药、换弹状态和服务器开始时间。命中确认、权威生命、死亡截止时间和重生保护数据仍待 F06，因此 F09-03 联机验收未完成。
+- 当前实现：F09-03 原生控件、Lua 显示流程和本地预览已加入；正式 Battle 路径已接入 F05 拥有者可见的弹匣、备用弹药、换弹状态和服务器开始时间，以及 F06-01 权威血量。命中确认、受伤事件、死亡截止时间和重生保护数据仍待接入，因此 F09-03 联机验收未完成。
+- F09-02 的等待与开局提示已接入正式 Battle 路径，用户已确认功能测试通过。
 - 设计依据：[客户端设计](../Design/02-client.md)、[玩法设计](../Design/01-gameplay.md)。
 
 相关源码：
@@ -29,7 +30,7 @@
 | `CurrentHealth` | `float` | 当前生命值；显示层限制到 `0..MaxHealth` |
 | `MaxHealth` | `float` | 最大生命值；非有限值或小于等于 0 时表示当前没有有效权威生命快照，显示 `-- / --` |
 
-当前 Shooter 模板只提供 `OnDamaged(float LifePercent)`。临时适配按设计基线 100 将比例换算为当前生命值；后续复制状态可直接调用本接口提供真实当前值和最大值。
+当前 Shooter 模板只提供 `OnDamaged(float LifePercent)`。临时适配按设计基线 100 将比例换算为当前生命值；正式 Battle 则由当前 Pawn 的血量快照驱动本接口。
 
 > **已知冲突（待与 F06 负责人对齐）**：当前模板角色 `AShooterCharacter::MaxHP` 为 `500`（`Source/Project_FPS/Variant_Shooter/ShooterCharacter.h`），与[玩法设计](../Design/01-gameplay.md)的生命值 `100` 冲突。本模块的 `OnPawnDamaged` 适配按 100 显示，不代表模板角色的真实血量比例。生命基线由 F06（生命、伤害、死亡与重生）统一处理；在 F06 接入前，该显示**不得**视为权威生命值。S1（F08-01）未改动任何生命字段。
 
@@ -138,7 +139,7 @@ PIE 或本地游戏运行时可在控制台使用。每次重新启动 PIE 后�
 - `EndPlay` 从视口移除 HUD 和触控控件；Widget 销毁时停止 Lua 显示流程。
 - 角色销毁时清空弹药显示并隐藏换弹提示；新 Pawn 重新绑定模板事件。
 - Pawn 切换、销毁和 Controller 结束时重置 F09-03 的短暂表现、死亡和保护状态；新 Pawn 接管后由未来的权威状态接收方重新填充。预览开启期间重置正式状态，不改变当前预览帧；关闭预览后恢复最新正式状态。
-- F06 客户端接线在没有有效 Pawn／生命组件或旧 Pawn 已解绑时，应调用 `UpdateBattleHUDHealth(0, 0)` 清除旧生命；控件将其显示为 `-- / --`。正式生命组件和 Controller 绑定尚未实现，接口约定见[生命与重生](HealthAndRespawn.md)。
+- 正式 Controller 订阅当前 Battle Pawn 的血量变化，绑定及 HUD 创建时主动读取一次。没有有效 Pawn 或快照、旧 Pawn 已解绑时调用 `UpdateBattleHUDHealth(0, 0)`，显示 `-- / --`。有效零血仍显示 `0 / 最大生命值`。详见[生命与重生](HealthAndRespawn.md)。
 - 命中与受伤在预览开启时不进入正式表现缓存；预览关闭时清除预览的短暂效果。死亡与保护的正式数据在预览期间仍缓存，关闭预览时恢复。
 - 无效的控件类或创建失败只记录本地错误日志，不影响服务器权威状态。
 - 当前接口不包含 `MatchId`、`RoundId` 或 `LifeId`。调用方在后续接入异步／复制状态时必须先过滤旧生命期、旧回合和旧 Pawn 的迟到数据，本显示接口不会自行判断数据新旧。
@@ -158,6 +159,7 @@ PIE 或本地游戏运行时可在控制台使用。每次重新启动 PIE 后�
 | 2026-11-08 | 新增 F09-01 基础 HUD、Lua 显示流程、本地预览与模板事件适配 | 新增三个正式显示入口和两个本地预览命令；无网络协议 | 仓库检查与可用编译环境结果见交付说明；UE 运行渲染待人工验证 |
 | 2026-11-09 | 修正 Controller 内部解绑辅助函数的参数命名，适配 UE 严格编译检查 | 对外契约不变 | UE 5.8.4 `Project_FPSEditor Win64 Development` 编译通过；PIE 已观察到准星、生命和当前弹匣显示，模拟换弹待验证 |
 | 2026-11-12 | S1 在 `ABattlePlayerController` 迁移同一组 HUD 接口与本地预览；补充模板 `MaxHP=500` 与设计 100 的冲突说明 | 新增 `ABattlePlayerController` 上的同名接口；模板控制器接口不变 | C++ 编译与仓库文本检查待执行；Battle 控制器上的 HUD 渲染待验证 |
+| 2026-12-02 | 接入 F09-02 等待与开局提示 | 新增 HUD 本地阶段显示入口，复用 F08-01 阶段、截止时间与同步服务器时钟 | 验证结果见第 9 节 |
 
 ## 8. `ABattlePlayerController` 上的迁移接口
 
@@ -168,7 +170,7 @@ S1（F08-01）为正式对战新建 `ABattlePlayerController`（继承 `AProject
 - 复用同一控件类 `UBattleHUDWidget` 与 `Content/Script/Client/UI/BattleHUD.lua`。
 - **未迁移** `AShooterPlayerController::OnPawnDestroyed` 的模板重生逻辑；重生由 F06-04 统一调度。`BeginPlay` 也不再写入模板的比例式生命伪数据。
 - F05 武器状态已经接入：`ABattlePlayerController` 订阅当前 `ABattleCharacter` 的 `UBattleWeaponComponent`，驱动弹药和换弹 HUD。
-- F06 生命、受伤、死亡、重生和保护状态尚未接入；四个 F09-03 显示入口已提供，但必须由未来的权威接收方在 RoundId／LifeId 过滤后调用。
+- F06-01 权威血量已接入正式路径。四个 F09-03 显示入口的权威事件调用方仍待接入，并由调用方过滤旧 RoundId／LifeId。
 
 | 2026-11-14 | 增加 F09-03 显示入口、Lua 短暂反馈、本地预览和 Pawn 生命周期清理 | 新增四个本地显示入口，无网络协议；正式事件调用方待 F05/F06 | UE 5.8.4 Editor Development 编译及 Lua 5.4.3 语法／流程检查通过；仓库检查仅因缺少 `luac5.4` 未通过；新增画面与双客户端权威联调待验证 |
 | 2026-11-15 | 修复模板角色死亡后未重生；说明关闭预览后恢复实际生命值 | F09-03 显示入口不变；模板重生改为死亡计时器显式调用 Controller，补充无队伍出生点的回退 | UE 5.8.4 Editor Development 编译通过；用户确认实际死亡后重新生成并恢复控制，日志出现 `Template respawn possessed`；新增反馈的完整预览仍待验证 |
@@ -176,3 +178,30 @@ S1（F08-01）为正式对战新建 `ABattlePlayerController`（继承 `AProject
 | 2026-11-17 | 正式 Battle 控制器补齐 F09-03 入口并接入 F05 权威弹药、备用弹药与换弹进度 | 武器组件增加统一状态变化通知；Battle Controller 增加 Pawn／组件绑定、解绑和本地进度计时器；无新 RPC | UE 5.8 `Project_FPSEditor Win64 Development` 编译通过；双端 PIE 待验证；仓库检查仅因缺少 `luac5.4` 未通过 |
 | 2026-11-25 | 补充正式 Battle HUD 的双客户端拥有者隔离验证记录 | 对外契约不变 | 用户确认双客户端下弹匣与备用弹药不会串到另一客户端，`COND_OwnerOnly` 隔离有效；换弹状态与进度、开火扣弹、换弹转移及 F06／F09-03 联调不在本次验证范围内 |
 | 2026-11-25 | 增加权威生命不可用状态 | `MaxHealth <= 0` 或生命参数非有限时显示 `-- / --`；既有有效生命更新接口不变 | UE 5.8.4 `Project_FPSEditor Win64 Development` 编译及 4 项 CI 单测通过；仓库检查仅因缺少 `luac5.4` 未通过；正式生命组件、Controller 绑定及双客户端生命同步待服务器 F06-01 接口接入后验证 |
+
+## 9. F09-02 等待与开局提示
+
+正式 Battle 的本地 `ABattlePlayerController` 订阅当前世界的 `GameStateSetEvent`，取得 `ABattleGameState` 后订阅 `OnMatchPhaseChanged`，并立即用 `GetMatchPhase()` 读取当前阶段。这样初次加入、GameState 晚于 HUD 到达以及切图后进入新世界都能按当前状态刷新。阶段与截止时间由服务器写入并复制给所有客户端。客户端 HUD 只读。数据契约见[比赛状态](MatchState.md)。
+
+| 阶段 | 屏幕上方居中显示 |
+| --- | --- |
+| `Waiting` | 等待玩家加入 |
+| `Countdown`，截止时间为零、负值或非有限值 | 即将开始 |
+| `Countdown`，截止时间有效 | 比赛将在 N 秒后开始 |
+| `InProgress`、其他阶段或 GameState 尚未就绪 | 隐藏 |
+
+倒计时期间，本地计时器每 0.1 秒重读 `GetPhaseEndServerTime()` 和 `GetServerWorldTimeSeconds()`。截止时间晚于阶段到达时，下一次刷新即可读取。剩余秒数由服务器截止时间减去同步后的服务器世界时间，最低为 0，向上取整。晚加入的客户端使用当前截止时间与时钟计算。显示到 0 后继续等待权威阶段变化。
+
+- C++ 调用 `UBattleHUDWidget::ReceiveMatchPhase(EBattleMatchPhase Phase, int32 RemainingSeconds)`，经无返回值的 `BP_ReceiveMatchPhase` 交给 Lua。仅倒计时阶段使用秒数，`-1` 表示截止时间无效，其余有效值为非负整数。
+- Lua 按阶段选择提示，并调用 `SetMatchPhaseDisplay(const FString& Prompt)` 更新原生控件。传入空字符串会折叠面板。面板距顶部 32 个 UMG 布局单位，不接收输入。现有开发预览控制生命、弹药与战斗反馈，比赛阶段提示继续取正式状态。
+- 退出 `Countdown` 时清除计时器，阶段委托继续接收后续阶段。当前世界的 GameState 更换时先移除旧阶段绑定，再读取新状态。切图开始或 Controller `EndPlay` 时清除计时器及世界、阶段委托，并隐藏提示。无缝切图保留 Controller 时，在目标世界重新绑定。同一世界内更换 Pawn 不影响比赛阶段提示。
+- 验证：仓库检查通过，覆盖 97 个文本文件及 2 个 Lua 脚本。使用 Lua 5.4.3 验证了等待、无有效截止时间、正常秒数、0 秒、开局隐藏及清理后刷新。UE 5.8.4 `Project_FPSEditor Win64 Development` 在项目原目录构建通过。用户确认 `Lvl_FirstPerson` 中的等待提示与开局倒计时通过人工测试。
+
+### 2026-12-02 对局菜单接入
+
+F09-04 的本地菜单独立于 Battle HUD。打开或关闭时仍按原有规则显示比赛阶段、弹药和进度。确认退出时由 Controller 清理本客户端的阶段及武器绑定。对外契约不变，双客户端已验收（用户确认）。见[对局菜单与客户端退出](BattleMenu.md)。
+
+## 10. 正式战斗权威血量接线（F06-01）
+
+- 2026-12-03 接入本地 Controller 对当前 Battle Pawn 的权威血量读取、变化通知和解绑清理。对外 HUD 契约不变。
+- UE 5.8.4 Editor 构建与仓库检查通过。两客户端、Listen Server 与 Pawn 切换的验收步骤见[生命与重生](HealthAndRespawn.md#5-人工验收)，运行结果待验证。

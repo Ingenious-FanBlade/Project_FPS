@@ -3,10 +3,16 @@
 #include "Battle/BattlePlayerController.h"
 
 #include "Battle/BattleCharacter.h"
+#include "Battle/BattleGameMode.h"
 #include "Battle/BattleGameState.h"
 #include "Battle/BattleTypes.h"
 #include "Battle/Components/BattleWeaponComponent.h"
 #include "BattleHUDWidget.h"
+#include "Battle/UI/BattleMenuWidget.h"
+#include "Components/InputComponent.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerInput.h"
 #include "GameFramework/GameStateBase.h"
 #include "InputMappingContext.h"
 #include "Project_FPS.h"
@@ -19,6 +25,16 @@ ABattlePlayerController::ABattlePlayerController()
 	BattleHUDClass = UBattleHUDWidget::StaticClass();
 }
 
+bool ABattlePlayerController::IsMoveInputIgnored() const
+{
+	return IsBattleMenuBlockingInput() || Super::IsMoveInputIgnored();
+}
+
+bool ABattlePlayerController::IsLookInputIgnored() const
+{
+	return IsBattleMenuBlockingInput() || Super::IsLookInputIgnored();
+}
+
 void ABattlePlayerController::BeginPlay()
 {
 	Super::BeginPlay();
@@ -29,12 +45,13 @@ void ABattlePlayerController::BeginPlay()
 		BattleHUD->SetDevelopmentPreviewEnabled(bEnableBattleHUDPreview);
 	}
 	RefreshPawnBinding();
-
-	// 不在此处写入生命值：模板角色的比例式生命是伪数据，权威生命由 F06 提供。
+	BindMatchPhaseHUD();
 }
 
 void ABattlePlayerController::EndPlay(EEndPlayReason::Type EndPlayReason)
 {
+	CloseBattleMenu();
+	UnbindMatchPhaseHUD();
 	UnbindFromBattlePawn();
 	ResetBattleHUDCombatFeedback();
 
@@ -51,6 +68,22 @@ void ABattlePlayerController::EndPlay(EEndPlayReason::Type EndPlayReason)
 	}
 
 	Super::EndPlay(EndPlayReason);
+}
+
+void ABattlePlayerController::PreClientTravel(const FString& PendingURL, ETravelType TravelType, bool bIsSeamlessTravel)
+{
+	CloseBattleMenu();
+	UnbindMatchPhaseHUD();
+	Super::PreClientTravel(PendingURL, TravelType, bIsSeamlessTravel);
+}
+
+void ABattlePlayerController::NotifyLoadedWorld(FName WorldPackageName, bool bFinalDest)
+{
+	Super::NotifyLoadedWorld(WorldPackageName, bFinalDest);
+	if (bFinalDest)
+	{
+		BindMatchPhaseHUD();
+	}
 }
 
 void ABattlePlayerController::OnPossess(APawn* InPawn)
@@ -71,6 +104,12 @@ void ABattlePlayerController::OnUnPossess()
 void ABattlePlayerController::OnRep_Pawn()
 {
 	Super::OnRep_Pawn();
+	RefreshPawnBinding();
+}
+
+void ABattlePlayerController::AcknowledgePossession(APawn* P)
+{
+	Super::AcknowledgePossession(P);
 	RefreshPawnBinding();
 }
 
@@ -111,6 +150,8 @@ void ABattlePlayerController::SetupInputComponent()
 		return;
 	}
 
+	InputComponent->BindKey(EKeys::Escape, IE_Pressed, this, &ABattlePlayerController::OpenBattleMenu);
+
 	// 映射上下文的 AddMappingContext 已由基类 SetupInputComponent 完成；
 	// 子类只负责在此前填好数组，不重复添加同一 IMC。
 
@@ -128,6 +169,71 @@ void ABattlePlayerController::SetupInputComponent()
 	}
 
 	EnsureBattleHUD();
+}
+
+void ABattlePlayerController::OpenBattleMenu()
+{
+	if (!GetLocalPlayer() || IsBattleMenuBlockingInput())
+	{
+		return;
+	}
+
+	BattleMenu = CreateWidget<UBattleMenuWidget>(this, UBattleMenuWidget::StaticClass());
+	if (!BattleMenu || !BattleMenu->AddToPlayerScreen(100))
+	{
+		BattleMenu = nullptr;
+		return;
+	}
+
+	if (ABattleCharacter* BattlePawn = GetPawn<ABattleCharacter>())
+	{
+		BattlePawn->ReleaseLocalBattleInput();
+	}
+
+	if (PlayerInput)
+	{
+		PlayerInput->FlushPressedKeys();
+	}
+	FInputModeUIOnly MenuInput;
+	MenuInput.SetWidgetToFocus(BattleMenu->TakeWidget());
+	MenuInput.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+	SetInputMode(MenuInput);
+	bShowMouseCursor = true;
+}
+
+void ABattlePlayerController::CloseBattleMenu()
+{
+	if (!BattleMenu)
+	{
+		return;
+	}
+
+	BattleMenu->RemoveFromParent();
+	BattleMenu = nullptr;
+	bShowMouseCursor = false;
+	if (PlayerInput)
+	{
+		PlayerInput->FlushPressedKeys();
+	}
+	FInputModeGameOnly GameInput;
+	GameInput.SetConsumeCaptureMouseDown(false);
+	SetInputMode(GameInput);
+}
+
+void ABattlePlayerController::ConfirmLeaveBattle()
+{
+	UWorld* World = GetWorld();
+	if (bLeavingBattle || !BattleMenu || !BattleMenu->IsExitConfirmationVisible() || !GetLocalPlayer()
+		|| !World || World->GetNetMode() != NM_Client || !World->GetNetDriver() || !GEngine)
+	{
+		return;
+	}
+
+	bLeavingBattle = true;
+	CloseBattleMenu();
+	UnbindMatchPhaseHUD();
+	UnbindFromBattlePawn();
+	GEngine->HandleDisconnect(World, World->GetNetDriver());
 }
 
 void ABattlePlayerController::UpdateBattleHUDHealth(float CurrentHealth, float MaxHealth)
@@ -216,10 +322,10 @@ void ABattlePlayerController::HUDPreviewState(int32 StateIndex)
 	}
 }
 
-void ABattlePlayerController::BattleTestFire(int32 Count)
+void ABattlePlayerController::BattleTestFire(int32 Count, int32 RoundIdOffset)
 {
-	UE_LOG(LogTemp, Warning, TEXT("TestFire: PC Called. Count=%d LocalController=%s"),
-		Count, IsLocalController() ? TEXT("yes") : TEXT("no"));
+	UE_LOG(LogTemp, Warning, TEXT("TestFire: PC Called. Count=%d RoundIdOffset=%d LocalController=%s"),
+		Count, RoundIdOffset, IsLocalController() ? TEXT("yes") : TEXT("no"));
 
 	// 只有本地客户端窗口的命令才有意义；服务器窗口不发送开火请求。
 	if (!IsLocalController())
@@ -238,7 +344,7 @@ void ABattlePlayerController::BattleTestFire(int32 Count)
 	const int32 SafeCount = FMath::Clamp(Count, 1, 32);
 	for (int32 Index = 0; Index < SafeCount; ++Index)
 	{
-		BattleCharacter->DebugTriggerFire();
+		BattleCharacter->DebugTriggerFire(RoundIdOffset);
 	}
 }
 
@@ -282,6 +388,82 @@ void ABattlePlayerController::BattleTestTeleport(float Distance)
 	}
 
 	BattleCharacter->DebugTeleport(Distance);
+}
+
+void ABattlePlayerController::BattleTestKillSelf()
+{
+	UE_LOG(LogTemp, Warning, TEXT("TestKillSelf: PC Called. Authority=%s LocalController=%s"),
+		HasAuthority() ? TEXT("yes") : TEXT("no"),
+		IsLocalController() ? TEXT("yes") : TEXT("no"));
+
+	if (HasAuthority())
+	{
+		Server_BattleTestKillSelf_Implementation();
+	}
+	else if (IsLocalController())
+	{
+		Server_BattleTestKillSelf();
+		UE_LOG(LogTemp, Warning, TEXT("TestKillSelf: forwarded to server via RPC."));
+	}
+	else
+	{
+		UE_LOG(LogTemp, Warning, TEXT("TestKillSelf: not a local controller, aborting."));
+	}
+}
+
+void ABattlePlayerController::Server_BattleTestKillSelf_Implementation()
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	ABattleCharacter* BattleCharacter = GetPawn<ABattleCharacter>();
+	if (!BattleCharacter)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("TestKillSelf: no ABattleCharacter possessed, aborting."));
+		return;
+	}
+
+	BattleCharacter->DebugKillSelf();
+}
+
+void ABattlePlayerController::BattleTestRevive()
+{
+	UE_LOG(LogTemp, Warning, TEXT("TestRevive: PC Called. Authority=%s LocalController=%s"),
+		HasAuthority() ? TEXT("yes") : TEXT("no"),
+		IsLocalController() ? TEXT("yes") : TEXT("no"));
+
+	if (HasAuthority())
+	{
+		Server_BattleTestRevive_Implementation();
+	}
+	else if (IsLocalController())
+	{
+		Server_BattleTestRevive();
+		UE_LOG(LogTemp, Warning, TEXT("TestRevive: forwarded to server via RPC."));
+	}
+	else
+	{
+		UE_LOG(LogTemp, Warning, TEXT("TestRevive: not a local controller, aborting."));
+	}
+}
+
+void ABattlePlayerController::Server_BattleTestRevive_Implementation()
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	ABattleCharacter* BattleCharacter = GetPawn<ABattleCharacter>();
+	if (!BattleCharacter)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("TestRevive: no ABattleCharacter possessed, aborting."));
+		return;
+	}
+
+	BattleCharacter->DebugReviveSelf();
 }
 
 void ABattlePlayerController::BattleTestPhase(int32 PhaseValue)
@@ -341,6 +523,44 @@ void ABattlePlayerController::Server_BattleTestPhase_Implementation(int32 PhaseV
 		*PhaseEnum->GetNameStringByValue(PhaseValue));
 }
 
+void ABattlePlayerController::BattleForceNewRound()
+{
+	UE_LOG(LogTemp, Warning, TEXT("ForceNewRound: PC Called. Authority=%s LocalController=%s"),
+		HasAuthority() ? TEXT("yes") : TEXT("no"),
+		IsLocalController() ? TEXT("yes") : TEXT("no"));
+
+	if (HasAuthority())
+	{
+		Server_BattleForceNewRound_Implementation();
+	}
+	else if (IsLocalController())
+	{
+		Server_BattleForceNewRound();
+		UE_LOG(LogTemp, Warning, TEXT("ForceNewRound: forwarded to server via RPC."));
+	}
+	else
+	{
+		UE_LOG(LogTemp, Warning, TEXT("ForceNewRound: not a local controller, aborting."));
+	}
+}
+
+void ABattlePlayerController::Server_BattleForceNewRound_Implementation()
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	ABattleGameMode* BattleGameMode = GetWorld() ? GetWorld()->GetAuthGameMode<ABattleGameMode>() : nullptr;
+	if (!BattleGameMode)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("ForceNewRound: ABattleGameMode not available."));
+		return;
+	}
+
+	BattleGameMode->ForceAdvanceRound();
+}
+
 void ABattlePlayerController::EnsureBattleHUD()
 {
 	if (!IsLocalPlayerController() || GetNetMode() == NM_DedicatedServer || IsValid(BattleHUD) || !BattleHUDClass)
@@ -352,11 +572,89 @@ void ABattlePlayerController::EnsureBattleHUD()
 	if (BattleHUD)
 	{
 		BattleHUD->AddToPlayerScreen(10);
+		HandleCurrentHealthChanged();
 	}
 	else
 	{
 		UE_LOG(LogProject_FPS, Error, TEXT("Could not spawn the native battle HUD widget."));
 	}
+}
+
+void ABattlePlayerController::BindMatchPhaseHUD()
+{
+	UWorld* World = GetWorld();
+	if (!IsValid(BattleHUD) || !World || MatchPhaseWorld.Get() == World)
+	{
+		return;
+	}
+
+	UnbindMatchPhaseHUD();
+	MatchPhaseWorld = World;
+	GameStateSetHandle = World->GameStateSetEvent.AddUObject(this, &ABattlePlayerController::BindMatchPhaseGameState);
+	BindMatchPhaseGameState(World->GetGameState());
+}
+
+void ABattlePlayerController::UnbindMatchPhaseHUD()
+{
+	if (UWorld* World = MatchPhaseWorld.Get())
+	{
+		World->GameStateSetEvent.Remove(GameStateSetHandle);
+	}
+	GameStateSetHandle.Reset();
+	BindMatchPhaseGameState(nullptr);
+	MatchPhaseWorld.Reset();
+}
+
+void ABattlePlayerController::BindMatchPhaseGameState(AGameStateBase* GameState)
+{
+	if (ABattleGameState* PreviousGameState = MatchPhaseGameState.Get())
+	{
+		PreviousGameState->OnMatchPhaseChanged.RemoveDynamic(this, &ABattlePlayerController::HandleMatchPhaseChanged);
+	}
+
+	ABattleGameState* BattleGameState = Cast<ABattleGameState>(GameState);
+	MatchPhaseGameState = BattleGameState;
+	if (BattleGameState)
+	{
+		BattleGameState->OnMatchPhaseChanged.AddUniqueDynamic(this, &ABattlePlayerController::HandleMatchPhaseChanged);
+	}
+	HandleMatchPhaseChanged(BattleGameState ? BattleGameState->GetMatchPhase() : EBattleMatchPhase::None);
+}
+
+void ABattlePlayerController::HandleMatchPhaseChanged(EBattleMatchPhase NewPhase)
+{
+	if (UWorld* World = MatchPhaseWorld.Get())
+	{
+		FTimerManager& TimerManager = World->GetTimerManager();
+		TimerManager.ClearTimer(MatchCountdownHUDTimer);
+		if (NewPhase == EBattleMatchPhase::Countdown)
+		{
+			TimerManager.SetTimer(MatchCountdownHUDTimer, this, &ABattlePlayerController::RefreshMatchPhaseHUD, 0.1f, true);
+		}
+	}
+	RefreshMatchPhaseHUD();
+}
+
+void ABattlePlayerController::RefreshMatchPhaseHUD()
+{
+	if (!IsValid(BattleHUD))
+	{
+		return;
+	}
+
+	const ABattleGameState* GameState = MatchPhaseGameState.Get();
+	const EBattleMatchPhase Phase = GameState ? GameState->GetMatchPhase() : EBattleMatchPhase::None;
+	int32 RemainingSeconds = -1;
+	if (Phase == EBattleMatchPhase::Countdown)
+	{
+		const double Deadline = GameState->GetPhaseEndServerTime();
+		if (Deadline > 0.0 && FMath::IsFinite(Deadline))
+		{
+			const double Seconds = Deadline - GameState->GetServerWorldTimeSeconds();
+			RemainingSeconds = FMath::CeilToInt32(FMath::Clamp(Seconds, 0.0, static_cast<double>(MAX_int32)));
+		}
+	}
+	BattleHUD->ReceiveMatchPhase(Phase, RemainingSeconds);
 }
 
 void ABattlePlayerController::RefreshPawnBinding()
@@ -367,31 +665,28 @@ void ABattlePlayerController::RefreshPawnBinding()
 		return;
 	}
 
-	APawn* CurrentPawn = GetPawn();
-	ABattleCharacter* BattleCharacter = Cast<ABattleCharacter>(CurrentPawn);
-	UBattleWeaponComponent* WeaponComponent = BattleCharacter ? BattleCharacter->GetWeaponComponent() : nullptr;
-	if (BoundBattlePawn.Get() == CurrentPawn && BoundWeaponComponent.Get() == WeaponComponent)
+	ABattleCharacter* BattleCharacter = GetPawn<ABattleCharacter>();
+	UBattleWeaponComponent* WeaponComponent = IsValid(BattleCharacter) ? BattleCharacter->GetWeaponComponent() : nullptr;
+	if (BoundBattlePawn.Get() != BattleCharacter || BoundWeaponComponent.Get() != WeaponComponent)
 	{
-		HandleWeaponStateChanged();
-		return;
+		UnbindFromBattlePawn();
+		ResetBattleHUDCombatFeedback();
+
+		if (IsValid(BattleCharacter))
+		{
+			BoundBattlePawn = BattleCharacter;
+			BattleCharacter->OnDestroyed.AddUniqueDynamic(this, &ABattlePlayerController::HandleBoundPawnDestroyed);
+			BattleCharacter->OnCurrentHealthChanged.AddUObject(this, &ABattlePlayerController::HandleCurrentHealthChanged);
+		}
+		if (IsValid(WeaponComponent))
+		{
+			BoundWeaponComponent = WeaponComponent;
+			WeaponComponent->OnWeaponStateChanged.AddUObject(this, &ABattlePlayerController::HandleWeaponStateChanged);
+		}
 	}
-
-	UnbindFromBattlePawn();
-	ResetBattleHUDCombatFeedback();
-
-	if (!IsValid(CurrentPawn) || !IsValid(WeaponComponent))
-	{
-		UpdateBattleHUDAmmo(0, 0);
-		UpdateBattleHUDReload(false, 0.0f);
-		return;
-	}
-
-	BoundBattlePawn = CurrentPawn;
-	BoundWeaponComponent = WeaponComponent;
-	CurrentPawn->OnDestroyed.AddUniqueDynamic(this, &ABattlePlayerController::HandleBoundPawnDestroyed);
-	WeaponComponent->OnWeaponStateChanged.AddUObject(this, &ABattlePlayerController::HandleWeaponStateChanged);
 
 	// RepNotify 可能早于 Controller 完成绑定，因此绑定后必须主动读取一次完整快照。
+	HandleCurrentHealthChanged();
 	HandleWeaponStateChanged();
 }
 
@@ -406,13 +701,33 @@ void ABattlePlayerController::UnbindFromBattlePawn()
 	{
 		WeaponComponent->OnWeaponStateChanged.RemoveAll(this);
 	}
-	if (APawn* CurrentBoundPawn = BoundBattlePawn.Get())
+	if (ABattleCharacter* CurrentBoundPawn = BoundBattlePawn.Get())
 	{
+		CurrentBoundPawn->OnCurrentHealthChanged.RemoveAll(this);
 		CurrentBoundPawn->OnDestroyed.RemoveDynamic(this, &ABattlePlayerController::HandleBoundPawnDestroyed);
 	}
 
 	BoundWeaponComponent.Reset();
 	BoundBattlePawn.Reset();
+	HandleCurrentHealthChanged();
+}
+
+void ABattlePlayerController::HandleCurrentHealthChanged()
+{
+	if (!IsValid(BattleHUD))
+	{
+		return;
+	}
+
+	const ABattleCharacter* BattleCharacter = BoundBattlePawn.Get();
+	if (BattleCharacter && BattleCharacter == GetPawn() && BattleCharacter->GetCurrentHealth() >= 0.0f)
+	{
+		UpdateBattleHUDHealth(BattleCharacter->GetCurrentHealth(), BattleCharacter->GetMaxHealth());
+	}
+	else
+	{
+		UpdateBattleHUDHealth(0.0f, 0.0f);
+	}
 }
 
 void ABattlePlayerController::HandleWeaponStateChanged()
@@ -420,9 +735,8 @@ void ABattlePlayerController::HandleWeaponStateChanged()
 	UBattleWeaponComponent* WeaponComponent = BoundWeaponComponent.Get();
 	if (!IsValid(WeaponComponent))
 	{
-		UnbindFromBattlePawn();
 		UpdateBattleHUDAmmo(0, 0);
-		UpdateBattleHUDReload(false, 0.0f);
+		RefreshReloadHUD();
 		return;
 	}
 
@@ -450,7 +764,7 @@ void ABattlePlayerController::HandleWeaponStateChanged()
 void ABattlePlayerController::RefreshReloadHUD()
 {
 	UBattleWeaponComponent* WeaponComponent = BoundWeaponComponent.Get();
-	ABattleCharacter* BattleCharacter = Cast<ABattleCharacter>(BoundBattlePawn.Get());
+	ABattleCharacter* BattleCharacter = BoundBattlePawn.Get();
 	UWorld* World = GetWorld();
 	if (!IsValid(WeaponComponent) || !IsValid(BattleCharacter) || !World || !WeaponComponent->IsReloading())
 	{

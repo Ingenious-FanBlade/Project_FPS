@@ -74,21 +74,71 @@ void ABattleGameMode::OnCountdownFinished()
 
 bool ABattleGameMode::CanAttack(const ABattlePlayerState* InPlayerState) const
 {
-	// S1 只判断阶段；玩家状态由调用方（F05-03）继续叠加检查。
+	// 只判断阶段；存活、生命期与弹药由调用方（F05-03／F06）叠加检查。
 	(void)InPlayerState;
-	return GetMatchPhase() == EBattleMatchPhase::InProgress;
+
+	switch (GetMatchPhase())
+	{
+	case EBattleMatchPhase::InProgress:
+		return true;
+
+	case EBattleMatchPhase::None:
+	case EBattleMatchPhase::Waiting:
+	case EBattleMatchPhase::Countdown:
+	case EBattleMatchPhase::Ended:
+	case EBattleMatchPhase::Aborted:
+	case EBattleMatchPhase::Resetting:
+	default:
+		return false;
+	}
+}
+
+bool ABattleGameMode::CanReload(const ABattlePlayerState* InPlayerState) const
+{
+	// 只判断阶段；可换弹判断、弹药与换弹状态由 F05-05 叠加检查。
+	(void)InPlayerState;
+
+	switch (GetMatchPhase())
+	{
+	case EBattleMatchPhase::InProgress:
+		return true;
+
+	case EBattleMatchPhase::None:
+	case EBattleMatchPhase::Waiting:
+	case EBattleMatchPhase::Countdown:
+	case EBattleMatchPhase::Ended:
+	case EBattleMatchPhase::Aborted:
+	case EBattleMatchPhase::Resetting:
+	default:
+		return false;
+	}
 }
 
 bool ABattleGameMode::CanRespawn(const ABattlePlayerState* InPlayerState) const
 {
-	// S1 只判断阶段；重生计时与出生点由 F06-04 负责。
+	// 只判断阶段；重生计时与出生点由 F06-04 负责。
 	(void)InPlayerState;
-	return GetMatchPhase() == EBattleMatchPhase::InProgress;
+
+	switch (GetMatchPhase())
+	{
+	case EBattleMatchPhase::InProgress:
+		return true;
+
+	case EBattleMatchPhase::None:
+	case EBattleMatchPhase::Waiting:
+	case EBattleMatchPhase::Countdown:
+	case EBattleMatchPhase::Ended:
+	case EBattleMatchPhase::Aborted:
+	case EBattleMatchPhase::Resetting:
+	default:
+		return false;
+	}
 }
 
 bool ABattleGameMode::CanMove(const ABattlePlayerState* InPlayerState) const
 {
 	// Waiting 允许移动与观察；Countdown 与阶段结束类状态禁止移动。
+	// 冲刺跟随本许可，不单独判定。
 	(void)InPlayerState;
 
 	switch (GetMatchPhase())
@@ -97,6 +147,11 @@ bool ABattleGameMode::CanMove(const ABattlePlayerState* InPlayerState) const
 	case EBattleMatchPhase::InProgress:
 		return true;
 
+	case EBattleMatchPhase::None:
+	case EBattleMatchPhase::Countdown:
+	case EBattleMatchPhase::Ended:
+	case EBattleMatchPhase::Aborted:
+	case EBattleMatchPhase::Resetting:
 	default:
 		return false;
 	}
@@ -144,6 +199,36 @@ void ABattleGameMode::AdvanceRoundId()
 	NewIdentity.ServerStartTime = GetServerTimeSeconds();
 
 	BattleGameState->SetRoundIdentity(NewIdentity);
+}
+
+bool ABattleGameMode::ForceAdvanceRound()
+{
+	// 调试入口：仅服务器可推进回合。
+	if (!HasAuthority())
+	{
+		UE_LOG(LogProject_FPS, Warning, TEXT("ForceAdvanceRound: ignored on non-authority."));
+		return false;
+	}
+
+	ABattleGameState* BattleGameState = GetBattleGameState();
+	if (!BattleGameState)
+	{
+		UE_LOG(LogProject_FPS, Error, TEXT("ForceAdvanceRound: BattleGameState is not available."));
+		return false;
+	}
+
+	const int32 PreviousRoundId = BattleGameState->GetRoundIdentity().RoundId;
+
+	// 走与正式流程相同的入口，保证 RoundId、MatchId 与开局时间一致推进。
+	AdvanceRoundId();
+
+	// 阶段回到 InProgress，便于继续发送开火请求验证拒绝逻辑。
+	SetMatchPhase(EBattleMatchPhase::InProgress, 0.0);
+
+	UE_LOG(LogTemp, Warning, TEXT("ForceAdvanceRound: RoundId %d -> %d, phase forced to InProgress."),
+		PreviousRoundId, BattleGameState->GetRoundIdentity().RoundId);
+
+	return true;
 }
 
 void ABattleGameMode::SetMatchPhase(EBattleMatchPhase NewPhase, double PhaseDurationSeconds)

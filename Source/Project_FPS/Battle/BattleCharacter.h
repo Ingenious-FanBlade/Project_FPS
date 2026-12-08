@@ -56,6 +56,9 @@ public:
 	/** Constructor */
 	ABattleCharacter();
 
+	/** End held local actions before the Battle menu takes input focus. */
+	void ReleaseLocalBattleInput();
+
 protected:
 
 	/** 射击输入动作（复用 Content/Variant_Shooter/Input/Actions/IA_Shoot）。F05-03 绑定。 */
@@ -65,6 +68,10 @@ protected:
 	/** 冲刺输入动作（复用 Content/Variant_Horror/Input/IA_Sprint）。F04-04 使用。 */
 	UPROPERTY(EditAnywhere, Category = "Battle|Input")
 	UInputAction* SprintAction;
+
+	/** 换弹输入动作（/Game/Input/Actions/IA_Reload）。F05-05 使用，需在 IMC 中映射到 R 键。 */
+	UPROPERTY(EditAnywhere, Category = "Battle|Input")
+	UInputAction* ReloadAction;
 
 	/** 出生装备的武器配置。为空时不发枪。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Battle|Weapon")
@@ -131,8 +138,11 @@ protected:
 	/** 上一次已知的比赛阶段，用于识别“离开 InProgress”。 */
 	EBattleMatchPhase LastKnownPhase = EBattleMatchPhase::None;
 
-	/** 阶段离开 InProgress 时执行清理：中断换弹、取消冲刺、禁用移动与输入。执行端：仅服务器。 */
-	void HandlePhaseExitActive(EBattleMatchPhase NewPhase);
+	/** 阶段权限丢失时执行清理：中断换弹、取消冲刺、禁用移动与输入。执行端：仅服务器权威部分。 */
+	void HandlePhasePermissionLost(EBattleMatchPhase PreviousPhase, EBattleMatchPhase NewPhase);
+
+	/** 返回该阶段是否允许移动或攻击，用于识别权限丢失。与 GameMode 权限矩阵保持一致。 */
+	static bool PhaseAllowsMoveOrAttack(EBattleMatchPhase Phase);
 
 	/** 依据当前阶段设置或恢复输入可用状态。执行端：仅服务器（对拥有者客户端生效）。 */
 	void UpdateInputPermission();
@@ -142,6 +152,9 @@ protected:
 
 	/** 本地输入：松开冲刺键。 */
 	void Input_StopSprint();
+
+	UFUNCTION(BlueprintImplementableEvent, Category = "Battle|Input")
+	void BP_ReleaseLocalBattleInput();
 
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
@@ -210,6 +223,7 @@ protected:
 
 	/** 绑定射击输入。F05-03 接入开火请求入口。 */
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
+	virtual void DoJumpStart() override;
 
 	/** 按当前配置生成并装备武器。执行端：仅服务器。 */
 	void EquipFromDefinition();
@@ -234,6 +248,12 @@ public:
 	/** 返回当前生命值（只读）。 */
 	UFUNCTION(BlueprintPure, Category = "Battle|Health")
 	float GetCurrentHealth() const { return CurrentHealth; }
+
+	/** 最大生命值来自角色类默认配置。 */
+	float GetMaxHealth() const { return MaxHealth; }
+
+	/** 权威血量已写入或复制到本端。订阅方可重新读取当前生命值。 */
+	FSimpleMulticastDelegate OnCurrentHealthChanged;
 
 	/** 返回当前是否存活（只读）。 */
 	UFUNCTION(BlueprintPure, Category = "Battle|Health")
@@ -361,9 +381,9 @@ protected:
 
 	//~Begin F06-01 生命与伤害
 
-	/** 当前生命值。服务器权威，通过 RepNotify 同步客户端供 HUD 显示。 */
+	/** 当前生命值。-1 表示尚无权威快照，0 表示有效零血。 */
 	UPROPERTY(ReplicatedUsing = OnRep_CurrentHealth, BlueprintReadOnly, Category = "Battle|Health")
-	float CurrentHealth;
+	float CurrentHealth = -1.0f;
 
 	/** 最大生命值。按设计 01-gameplay.md 设定为 100。 */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Battle|Health")
@@ -376,7 +396,7 @@ protected:
 	/** 生命周期内处理死亡的占位函数。F06-03 将实现停止角色能力、中断换弹、广播死亡事件。 */
 	void HandleDeath();
 
-	/** 生命值变化回调。F09 将在此刷新 HUD。 */
+	/** 客户端收到权威血量后通知本地订阅方。 */
 	UFUNCTION()
 	void OnRep_CurrentHealth();
 
@@ -424,6 +444,14 @@ protected:
 	/** 当前换弹请求编号，用于 Multicast 与日志关联。 */
 	int32 ActiveReloadRequestId = -1;
 
+	/** 本地换弹请求编号计数器，每次按下换弹键递增，保证服务端幂等去重可通过。 */
+	int32 LocalReloadRequestIdCounter = 0;
+
+protected:
+
+	/** 本地输入：按下换弹键。生成递增请求编号并提交 Server_Reload。 */
+	void Input_Reload();
+
 public:
 
 	/** 返回武器组件，始终有效。 */
@@ -442,11 +470,25 @@ public:
 	 * 仅供 ABattlePlayerController::BattleTestFire 调用；实现仅在非 Shipping
 	 * 构建中提供（见 BattleCharacter.cpp）。Shipping 构建中调用会链接失败。
 	 */
-	void DebugTriggerFire();
+	/** 本地调试：由拥有者客户端触发一次开火请求。RoundIdOffset 用于复现旧局请求。 */
+	void DebugTriggerFire(int32 RoundIdOffset = 0);
 
 	/** 本地调试：由拥有者客户端触发一次换弹请求，走完整 Server_Reload 校验链。 */
 	void DebugTriggerReload();
 
+	/**
+	 * 调试用（仅服务器执行）：强制将本角色生命归零并进入死亡流程。
+	 * 用于在单进程 PIE 下验证死亡相关清理（如换弹中断），无需真实对枪。
+	 * @return 成功进入死亡流程返回 true；非服务器或角色已死亡返回 false。
+	 */
+	bool DebugKillSelf();
+
+	/**
+	 * 调试用（仅服务器执行）：将本角色恢复为满血存活。
+	 * 仅重置生命值与存活位，不重置弹药与位置（重生调度属 F06-04）。
+	 * @return 成功复活返回 true；非服务器或角色已存活返回 false。
+	 */
+	bool DebugReviveSelf();
 private:
 
 	/** 本地调试用的 ShotId 计数器。 */

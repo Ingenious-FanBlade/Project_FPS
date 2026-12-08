@@ -46,13 +46,21 @@ public:
 	bool CanAttack(const ABattlePlayerState* InPlayerState) const;
 
 	/**
+	 * 当前阶段是否允许该玩家换弹。
+	 * 执行端：仅服务器。
+	 * 与 CanAttack 当前取值相同，但作为独立契约存在：设计若调整换弹时机只改此函数。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Battle|Match")
+	bool CanReload(const ABattlePlayerState* InPlayerState) const;
+
+	/**
 	 * 当前阶段是否允许该玩家重生。执行端：仅服务器。
 	 * 本函数只判断阶段；重生计时、安全出生点与生命期由 F06-04 负责。
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Battle|Match")
 	bool CanRespawn(const ABattlePlayerState* InPlayerState) const;
 
-	/** 当前阶段是否允许该玩家移动。执行端：仅服务器。 */
+	/** 当前阶段是否允许该玩家移动（冲刺跟随此许可）。执行端：仅服务器。 */
 	UFUNCTION(BlueprintCallable, Category = "Battle|Match")
 	bool CanMove(const ABattlePlayerState* InPlayerState) const;
 
@@ -63,6 +71,17 @@ public:
 	/** 返回当前阶段。两端可读。 */
 	UFUNCTION(BlueprintPure, Category = "Battle|Match")
 	EBattleMatchPhase GetMatchPhase() const;
+
+	//~Begin M2 调试入口（不进入 Shipping）
+	/**
+	 * 调试用：强制推进到下一局。
+	 * 生成新 RoundId 并把阶段重置为 InProgress，用于在没有完成地图重载前
+	 * 验证"拒绝上一局请求"（StaleRound）逻辑。
+	 * 执行端：仅服务器。返回是否成功。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Battle|Match|Debug")
+	bool ForceAdvanceRound();
+	//~End M2 调试入口
 
 protected:
 

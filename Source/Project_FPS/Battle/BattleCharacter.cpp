@@ -3,11 +3,13 @@
 #include "Battle/BattleCharacter.h"
 #include "Battle/BattleGameMode.h"
 #include "Battle/BattleGameState.h"
+#include "Battle/BattlePlayerController.h"
 #include "Battle/BattlePlayerState.h"
 #include "Battle/BattleTypes.h"
 #include "Battle/Components/BattleWeaponComponent.h"
 #include "Battle/Data/BattleWeaponDefinition.h"
 #include "Camera/CameraComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "EnhancedInputComponent.h"
@@ -17,7 +19,6 @@
 #include "Project_FPS.h"
 #include "ShooterWeapon.h"
 #include "TimerManager.h"
-#include "Net/UnrealNetwork.h"
 
 ABattleCharacter::ABattleCharacter()
 {
@@ -59,6 +60,9 @@ void ABattleCharacter::BeginPlay()
 	// 出生装备、初始移动许可与初始血量只在服务器执行；角色重建（重生）时会再次触发。
 	if (HasAuthority())
 	{
+		// 权威射线使用角色胶囊命中，保留蓝图已有的相机和移动碰撞响应。
+		GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+
 		EquipFromDefinition();
 		ApplySprintSpeed();
 		UpdateMovementPermission();
@@ -69,16 +73,29 @@ void ABattleCharacter::BeginPlay()
 		// F06-01: 权威生命期状态初始化
 		CurrentHealth = MaxHealth;
 		bIsAlive = true;
-
 		// F06-02: 记录重生保护起点（玩法设计第 5 节：出生后 1.5 秒保护）
 		BeginSpawnProtection();
+
+		// 合并队友新增：通知 UI 初始血量
+		OnCurrentHealthChanged.Broadcast();
 	}
 }
 
+void ABattleCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+
+	// F06 生命
+	DOREPLIFETIME(ABattleCharacter, CurrentHealth);
+	DOREPLIFETIME(ABattleCharacter, bIsAlive);
+
+	// F04 冲刺
+	DOREPLIFETIME(ABattleCharacter, bIsSprinting);
+}
 
 void ABattleCharacter::OnRep_CurrentHealth()
 {
-	// TODO(F09): 通知 HUD 更新权威生命值
+	OnCurrentHealthChanged.Broadcast();
 }
 
 void ABattleCharacter::ApplyDamageEntry(const FBattleShotResult& ShotResult)
@@ -99,6 +116,7 @@ void ABattleCharacter::ApplyDamageEntry(const FBattleShotResult& ShotResult)
 	}
 
 	// 4. 权威扣血
+	const float PreviousHealth = CurrentHealth;
 	CurrentHealth = FMath::Clamp(CurrentHealth - ShotResult.FinalDamage, 0.0f, MaxHealth);
 
 	UE_LOG(LogTemp, Warning, TEXT("[F06] %s took %.1f damage, HP: %.1f"), *GetName(), ShotResult.FinalDamage, CurrentHealth);
@@ -108,6 +126,12 @@ void ABattleCharacter::ApplyDamageEntry(const FBattleShotResult& ShotResult)
 	{
 		bIsAlive = false;
 		HandleDeath(); // F06-03 实现具体逻辑
+	}
+
+	// Listen Server 本地角色不会收到自己的 RepNotify。
+	if (CurrentHealth != PreviousHealth)
+	{
+		OnCurrentHealthChanged.Broadcast();
 	}
 }
 
@@ -195,8 +219,12 @@ void ABattleCharacter::EndSpawnProtection(const FString& Reason)
 
 void ABattleCharacter::HandleDeath()
 {
-	// TODO(F06-03): 停止角色能力、中断换弹、记录致死来源、广播死亡事件给 F08。
+	// TODO(F06-03): 停止角色能力、记录致死来源、广播死亡事件给 F08。由 F06 负责人接手实现。
 	UE_LOG(LogTemp, Error, TEXT("[F06] %s has died."), *GetName());
+
+	// F05-05：死亡后必须立即中断换弹，避免计时器在死亡期间继续跑并填弹。
+	// 该项由 F05 侧主动补上，F06-03 完整实现时可直接复用 InterruptReload 入口。
+	InterruptReload(TEXT("Death"));
 }
 
 void ABattleCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
@@ -234,6 +262,18 @@ void ABattleCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCom
 		UE_LOG(LogProject_FPS, Warning, TEXT("%s: failed to load IA_Sprint; sprint input will not bind."), *GetName());
 	}
 
+	// 换弹动作需要在编辑器中新建 /Game/Input/Actions/IA_Reload 并在 IMC 中映射到 R 键。
+	if (!ReloadAction)
+	{
+		ReloadAction = LoadObject<UInputAction>(nullptr, TEXT("/Game/Input/Actions/IA_Reload.IA_Reload"));
+	}
+	if (!ReloadAction)
+	{
+		UE_LOG(LogProject_FPS, Warning,
+			TEXT("%s: failed to load IA_Reload; reload input will not bind. Create /Game/Input/Actions/IA_Reload and map it in the input context."),
+			*GetName());
+	}
+
 	// 基类负责移动、观察与跳跃的绑定。
 	Super::SetupPlayerInputComponent(PlayerInputComponent);
 
@@ -245,9 +285,15 @@ void ABattleCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCom
 			EnhancedInputComponent->BindAction(SprintAction, ETriggerEvent::Started, this, &ABattleCharacter::Input_StartSprint);
 			EnhancedInputComponent->BindAction(SprintAction, ETriggerEvent::Completed, this, &ABattleCharacter::Input_StopSprint);
 		}
+
+		// 换弹绑定：按下即提交一次换弹请求。
+		if (IsValid(ReloadAction))
+		{
+			EnhancedInputComponent->BindAction(ReloadAction, ETriggerEvent::Started, this, &ABattleCharacter::Input_Reload);
+		}
 	}
 
-	// TODO(S3-F02/F05-02): 绑定 FireAction 到本地开火流程。
+	// TODO(S3-F02/F05-02): 开火输入当前由 BP_BattleCharacter 蓝图绑定，C++ 侧未绑定 FireAction。
 }
 
 void ABattleCharacter::EquipFromDefinition()
@@ -716,9 +762,9 @@ void ABattleCharacter::PerformAuthoritativeShot(int32 ShotId, const FVector& Vie
 		Result.FinalDamage, *Hit.ImpactPoint.ToString(), *Result.HitBoneName.ToString());
 
 	// F06-01: 提交至统一伤害入口
-	if (Result.Victim)
+	if (IsValid(Result.Victim.Get()))
 	{
-		ApplyDamageEntry(Result);
+		Result.Victim->ApplyDamageEntry(Result);
 	}
 }
 
@@ -755,6 +801,58 @@ void ABattleCharacter::EndPlay(EEndPlayReason::Type EndPlayReason)
 	Super::EndPlay(EndPlayReason);
 }
 
+void ABattleCharacter::Input_Reload()
+{
+	// 死亡后不允许发起换弹。仅在本端有权威存活快照时判定；服务器侧由 Server_Reload 再校验一次。
+	if (!bIsAlive)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("%s: reload input ignored, character is dead."), *GetName());
+		return;
+	}
+
+	// 服务器主机（Listen Server）直接走服务器实现，客户端走 RPC。
+	if (HasAuthority())
+	{
+		// 服务器本地输入：自行生成请求编号。
+		const int32 ReloadRequestId = ++LocalReloadRequestIdCounter;
+
+		int32 ClientRoundId = 0;
+		if (const ABattleGameState* BattleGameState = GetWorld() ? GetWorld()->GetGameState<ABattleGameState>() : nullptr)
+		{
+			ClientRoundId = BattleGameState->GetRoundIdentity().RoundId;
+		}
+
+		Server_Reload_Implementation(ClientRoundId, 0, ReloadRequestId);
+		return;
+	}
+
+	if (!IsLocallyControlled())
+	{
+		return;
+	}
+
+	// 换弹请求编号必须在本地严格递增，否则会被服务端的幂等去重静默丢弃。
+	const int32 ReloadRequestId = ++LocalReloadRequestIdCounter;
+
+	// RoundId 必须取自复制的 GameState；GameMode 仅存在于服务器。
+	const UWorld* World = GetWorld();
+	const ABattleGameState* BattleGameState = World ? World->GetGameState<ABattleGameState>() : nullptr;
+	if (!BattleGameState)
+	{
+		UE_LOG(LogProject_FPS, Warning, TEXT("%s: reload ignored, BattleGameState not available."), *GetName());
+		return;
+	}
+
+	const int32 ClientRoundId = BattleGameState->GetRoundIdentity().RoundId;
+	if (ClientRoundId <= 0)
+	{
+		UE_LOG(LogProject_FPS, Warning, TEXT("%s: reload ignored, RoundId not replicated yet."), *GetName());
+		return;
+	}
+
+	Server_Reload(ClientRoundId, 0, ReloadRequestId);
+}
+
 bool ABattleCharacter::Server_Reload_Validate(int32 ClientRoundId, int32 ClientLifeId, int32 ReloadRequestId)
 {
 	// 只拦截会导致服务器异常的值；返回 false 会断开连接。
@@ -776,6 +874,13 @@ void ABattleCharacter::Server_Reload_Implementation(int32 ClientRoundId, int32 C
 		return;
 	}
 
+	// 2. 存活强校验：死亡后一律拒绝换弹，防止换弹计时器在死亡期间继续运行。
+	if (!bIsAlive)
+	{
+		Reject(EFireRejectReason::Dead);
+		return;
+	}
+
 	ABattlePlayerState* BattlePlayerState = GetPlayerState<ABattlePlayerState>();
 	ABattleGameMode* BattleGameMode = GetWorld() ? GetWorld()->GetAuthGameMode<ABattleGameMode>() : nullptr;
 	if (!BattlePlayerState || !BattleGameMode)
@@ -784,7 +889,7 @@ void ABattleCharacter::Server_Reload_Implementation(int32 ClientRoundId, int32 C
 		return;
 	}
 
-	// 2. 幂等去重：同一或更旧的请求编号直接忽略，避免重复开始换弹。
+	// 3. 幂等去重：同一或更旧的请求编号直接忽略，避免重复开始换弹。
 	//    可靠 RPC 可能重复投递，这里静默丢弃，不视为错误。
 	if (WeaponComponent && ReloadRequestId <= WeaponComponent->GetLastAcceptedReloadId())
 	{
@@ -803,37 +908,28 @@ void ABattleCharacter::Server_Reload_Implementation(int32 ClientRoundId, int32 C
 	// TODO(F06): 生成 LifeId 后比对 ClientLifeId 与当前生命期。
 	(void)ClientLifeId;
 
-	// 5. 阶段校验：复用与开火相同的阶段许可。
-	if (!BattleGameMode->CanAttack(BattlePlayerState))
+	// 5. 阶段校验：使用换弹专用许可（与开火许可分离，见阶段权限矩阵）。
+	if (!BattleGameMode->CanReload(BattlePlayerState))
 	{
 		Reject(EFireRejectReason::PhaseDenied);
 		return;
 	}
 
-	// 6. 存活校验：F06 未实现，占位为存活。
-	// TODO(F06): 改为读取权威存活状态。
-	const bool bIsAlivePlaceholder = true;
-	if (!bIsAlivePlaceholder)
-	{
-		Reject(EFireRejectReason::Dead);
-		return;
-	}
-
-	// 7. 武器可用校验。
+	// 6. 武器可用校验。
 	if (!WeaponComponent || !IsValid(WeaponComponent->GetCurrentWeapon()))
 	{
 		Reject(EFireRejectReason::NoWeapon);
 		return;
 	}
 
-	// 8. 已在换弹：不实现主动取消，重复请求一律拒绝。
+	// 7. 已在换弹：不实现主动取消，重复请求一律拒绝。
 	if (WeaponComponent->IsReloading())
 	{
 		Reject(EFireRejectReason::AlreadyReloading);
 		return;
 	}
 
-	// 9. 弹匣已满。
+	// 8. 弹匣已满。
 	const UBattleWeaponDefinition* Definition = GetWeaponDefinition();
 	const int32 MagazineSize = Definition ? Definition->MagazineSize : 30;
 	if (WeaponComponent->GetMagazineAmmo() >= MagazineSize)
@@ -842,7 +938,7 @@ void ABattleCharacter::Server_Reload_Implementation(int32 ClientRoundId, int32 C
 		return;
 	}
 
-	// 10. 备用弹药不足。
+	// 9. 备用弹药不足。
 	if (WeaponComponent->GetReserveAmmo() <= 0)
 	{
 		Reject(EFireRejectReason::NoReserveAmmo);
@@ -944,21 +1040,26 @@ void ABattleCharacter::Multicast_ReloadEffect_Implementation(int32 ReloadRequest
 
 //~End F05-05
 
-void ABattleCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+//~Begin F04-04 冲刺与移动门控
+
+void ABattleCharacter::DoJumpStart()
 {
-	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-
-	// F06 生命
-	DOREPLIFETIME(ABattleCharacter, CurrentHealth);
-	DOREPLIFETIME(ABattleCharacter, bIsAlive);
-
-	// F04 冲刺
-	DOREPLIFETIME(ABattleCharacter, bIsSprinting);
+	const AController* OwningController = GetController();
+	if (OwningController && !OwningController->IsMoveInputIgnored())
+	{
+		Super::DoJumpStart();
+	}
 }
 
 
 void ABattleCharacter::Input_StartSprint()
 {
+	const ABattlePlayerController* BattleController = Cast<ABattlePlayerController>(GetController());
+	if (BattleController && BattleController->IsBattleMenuBlockingInput())
+	{
+		return;
+	}
+
 	// 客户端只提交意图；是否接受由服务器校验链决定。
 	if (!HasAuthority())
 	{
@@ -994,6 +1095,22 @@ void ABattleCharacter::Input_StopSprint()
 	}
 
 	Server_SetSprint_Implementation(false);
+}
+
+void ABattleCharacter::ReleaseLocalBattleInput()
+{
+	if (!IsLocallyControlled())
+	{
+		return;
+	}
+
+	BP_ReleaseLocalBattleInput();
+	StopJumping();
+	ConsumeMovementInputVector();
+	if (bLocalSprintPredicted || bIsSprinting || LastSentSprintIntent == 1)
+	{
+		Input_StopSprint();
+	}
 }
 
 void ABattleCharacter::Server_SetSprint_Implementation(bool bWantsSprint)
@@ -1080,14 +1197,16 @@ void ABattleCharacter::ApplySprintSpeed()
 
 void ABattleCharacter::HandleMatchPhaseChanged(EBattleMatchPhase NewPhase)
 {
-	// 识别“离开 InProgress”：结算、中止、重置等阶段都走同一套清理。
-	// 两端都执行表现层清理；权威清理只在服务器执行。
-	const bool bLeftActive = (LastKnownPhase == EBattleMatchPhase::InProgress)
-		&& (NewPhase != EBattleMatchPhase::InProgress);
+	// 基于阶段权限矩阵做差分判断：
+	// 只要“之前允许移动/攻击、现在不允许”，就执行一次完整清理。
+	// 这样 Waiting -> Countdown 这类不经过 InProgress 的转换也能被覆盖。
+	const bool bHadMoveOrAttack = PhaseAllowsMoveOrAttack(LastKnownPhase);
+	const bool bHasMoveOrAttack = PhaseAllowsMoveOrAttack(NewPhase);
+	const bool bLostPermission = bHadMoveOrAttack && !bHasMoveOrAttack;
 
-	if (bLeftActive)
+	if (bLostPermission)
 	{
-		HandlePhaseExitActive(NewPhase);
+		HandlePhasePermissionLost(LastKnownPhase, NewPhase);
 	}
 
 	// 两端都更新本地表现；权威的移动禁用只在服务器执行。
@@ -1102,10 +1221,33 @@ void ABattleCharacter::HandleMatchPhaseChanged(EBattleMatchPhase NewPhase)
 	LastKnownPhase = NewPhase;
 }
 
-void ABattleCharacter::HandlePhaseExitActive(EBattleMatchPhase NewPhase)
+bool ABattleCharacter::PhaseAllowsMoveOrAttack(EBattleMatchPhase Phase)
 {
-	UE_LOG(LogTemp, Warning, TEXT("%s: match phase InProgress -> %s; cleaning up."),
-		*GetName(), *StaticEnum<EBattleMatchPhase>()->GetNameStringByValue(static_cast<int64>(NewPhase)));
+	// 与 ABattleGameMode::CanMove / CanAttack 的矩阵保持一致。
+	// 仅用于识别权限丢失，不参与实际许可判定。
+	switch (Phase)
+	{
+	case EBattleMatchPhase::Waiting:
+	case EBattleMatchPhase::InProgress:
+		return true;
+
+	case EBattleMatchPhase::None:
+	case EBattleMatchPhase::Countdown:
+	case EBattleMatchPhase::Ended:
+	case EBattleMatchPhase::Aborted:
+	case EBattleMatchPhase::Resetting:
+	default:
+		return false;
+	}
+}
+
+void ABattleCharacter::HandlePhasePermissionLost(EBattleMatchPhase PreviousPhase, EBattleMatchPhase NewPhase)
+{
+	const UEnum* PhaseEnum = StaticEnum<EBattleMatchPhase>();
+	UE_LOG(LogTemp, Warning, TEXT("%s: match phase %s -> %s; cleaning up."),
+		*GetName(),
+		PhaseEnum ? *PhaseEnum->GetNameStringByValue(static_cast<int64>(PreviousPhase)) : TEXT("?"),
+		PhaseEnum ? *PhaseEnum->GetNameStringByValue(static_cast<int64>(NewPhase)) : TEXT("?"));
 
 	// 1. 中断换弹：清计时器、清换弹状态，不落弹药（沿用 F05-05 原子性）。
 	if (HasAuthority())
@@ -1113,12 +1255,16 @@ void ABattleCharacter::HandlePhaseExitActive(EBattleMatchPhase NewPhase)
 		InterruptReload(TEXT("PhaseExit"));
 	}
 
-	// 2. 取消冲刺并复位速度。
+	// 2. 释放本地输入：停止跳跃、清空移动输入向量并取消冲刺预测，
+	//    防止阶段收回瞬间角色因残留输入继续跳跃或空中漂浮。
+	ReleaseLocalBattleInput();
+
+	// 3. 取消冲刺并复位速度。
 	bLocalSprintPredicted = false;
 	bIsSprinting = false;
 	ApplySprintSpeed();
 
-	// 3. 停止并禁用移动。服务器侧是真正的限制。
+	// 4. 停止并禁用移动。服务器侧是真正的限制。
 	if (UCharacterMovementComponent* Movement = GetCharacterMovement())
 	{
 		Movement->StopMovementImmediately();
@@ -1129,7 +1275,7 @@ void ABattleCharacter::HandlePhaseExitActive(EBattleMatchPhase NewPhase)
 		}
 	}
 
-	// 4. 禁用输入：仅拥有者客户端有效，作为表现层配合；
+	// 5. 禁用输入：仅拥有者客户端有效，作为表现层配合；
 	//    服务端权威仍由移动禁用与 CanAttack 拒绝保证。
 	//    DisableInput 只接受 APlayerController，GetController 返回 AController，需安全转型。
 	if (APlayerController* OwningPlayerController = Cast<APlayerController>(GetController()))
@@ -1137,7 +1283,7 @@ void ABattleCharacter::HandlePhaseExitActive(EBattleMatchPhase NewPhase)
 		DisableInput(OwningPlayerController);
 	}
 
-	UE_LOG(LogTemp, Warning, TEXT("%s: phase exit cleanup done (reload interrupted, sprint off, movement+input disabled)."),
+	UE_LOG(LogTemp, Warning, TEXT("%s: phase exit cleanup done (reload interrupted, local input released, sprint off, movement+input disabled)."),
 		*GetName());
 }
 
@@ -1334,11 +1480,12 @@ void ABattleCharacter::DebugTeleport(float Distance)
 
 #if !UE_BUILD_SHIPPING
 
-void ABattleCharacter::DebugTriggerFire()
+void ABattleCharacter::DebugTriggerFire(int32 RoundIdOffset)
 {
-	UE_LOG(LogTemp, Warning, TEXT("DebugTriggerFire: Character called. LocalControlled=%s Authority=%s"),
+	UE_LOG(LogTemp, Warning, TEXT("DebugTriggerFire: Character called. LocalControlled=%s Authority=%s RoundIdOffset=%d"),
 		IsLocallyControlled() ? TEXT("yes") : TEXT("no"),
-		HasAuthority() ? TEXT("yes") : TEXT("no"));
+		HasAuthority() ? TEXT("yes") : TEXT("no"),
+		RoundIdOffset);
 
 	if (!IsLocallyControlled())
 	{
@@ -1360,8 +1507,11 @@ void ABattleCharacter::DebugTriggerFire()
 		return;
 	}
 
-	const int32 ClientRoundId = BattleGameState->GetRoundIdentity().RoundId;
-	UE_LOG(LogTemp, Warning, TEXT("Client RoundId: %d"), ClientRoundId);
+	const int32 ActualRoundId = BattleGameState->GetRoundIdentity().RoundId;
+	// 调试偏移：仅用于验证服务端拒绝旧局请求（StaleRound），默认 0 表示不使用。
+	const int32 ClientRoundId = ActualRoundId + RoundIdOffset;
+	UE_LOG(LogTemp, Warning, TEXT("Client RoundId: %d (actual %d, offset %d)"),
+		ClientRoundId, ActualRoundId, RoundIdOffset);
 
 	// 未同步到有效 RoundId 时不发送请求，避免服务端按 StaleRound 拒绝或产生无意义流量。
 	if (ClientRoundId <= 0)
@@ -1415,6 +1565,58 @@ void ABattleCharacter::DebugTriggerReload()
 	}
 
 	Server_Reload(ClientRoundId, 0, ReloadRequestId);
+}
+
+bool ABattleCharacter::DebugKillSelf()
+{
+	// 只有服务器可以改动权威生命状态。
+	if (!HasAuthority())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("DebugKillSelf: ignored on non-authority."));
+		return false;
+	}
+
+	if (!bIsAlive || CurrentHealth <= 0.0f)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("DebugKillSelf: %s is already dead."), *GetName());
+		return false;
+	}
+
+	UE_LOG(LogTemp, Warning, TEXT("DebugKillSelf: %s forced to 0 HP (was %.1f)."), *GetName(), CurrentHealth);
+
+	// 与 ApplyDamageEntry 的死亡路径保持一致：先归零生命与存活位，再进入死亡处理。
+	CurrentHealth = 0.0f;
+	bIsAlive = false;
+	OnCurrentHealthChanged.Broadcast();
+
+	HandleDeath();
+
+	return true;
+}
+
+bool ABattleCharacter::DebugReviveSelf()
+{
+	// 只有服务器可以改动权威生命状态。
+	if (!HasAuthority())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("DebugReviveSelf: ignored on non-authority."));
+		return false;
+	}
+
+	if (bIsAlive && CurrentHealth > 0.0f)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("DebugReviveSelf: %s is already alive."), *GetName());
+		return false;
+	}
+
+	UE_LOG(LogTemp, Warning, TEXT("DebugReviveSelf: %s restored to full HP (was %.1f)."), *GetName(), CurrentHealth);
+
+	// 仅恢复生命与存活位；不重置弹药、不重置位置（属 F06-04 重生调度）。
+	CurrentHealth = MaxHealth;
+	bIsAlive = true;
+	OnCurrentHealthChanged.Broadcast();
+
+	return true;
 }
 
 #endif
