@@ -54,3 +54,19 @@
 | --- | --- | --- | --- |
 | 2026-11-25 | 建立 F06-01 客户端生命状态契约草案，并增加 HUD 无权威快照状态 | 既有 `UpdateBattleHUDHealth` 签名不变；约定 `(0, 0)` 表示清除旧生命 | UE 5.8.4 `Project_FPSEditor Win64 Development` 编译及 4 项 CI 单测通过；仓库检查仅因缺少 `luac5.4` 未通过；服务器接口、Controller 绑定和双客户端运行验证待完成 |
 | 2026-12-03 | 正式 HUD 接入角色权威血量 | 新增只读最大血量和本地血量委托，沿用现有复制字段和 HUD 更新签名 | UE 5.8.4 Editor 构建、仓库检查及 4 项 CI 单测通过。双客户端、Listen Server 与 Pawn 切换待人工验收 |
+
+## F06-03 拥有者死亡处理
+
+- `IsBattleDead() -> bool` 供 C++、蓝图和 Lua 读取。收到 `bIsAlive=false` 或有效的 `CurrentHealth=0` 即判定死亡。初始 `-1` 表示尚无血量快照。两个属性沿用既有复制范围，无新增 RPC。
+- 两个属性各自的 RepNotify 都重新评估本地死亡状态。Listen Server 本地角色由权威写入路径同步，拥有者接管时重新读取已有快照。清理按当前 Pawn 的本地状态边沿执行一次。恢复需同时满足存活位为真且血量已离开零。原有 `OnCurrentHealthChanged` 的广播语义不变。
+- 进入死亡时清除连发计时器、停止第一人称开火和换弹动画、丢弃待消费的移动输入并结束跳跃和冲刺预测。C++ 本地无参委托 `OnLocalDeathStateChanged` 在状态边沿广播，Controller 据此刷新当前 Pawn 的死亡提示与换弹 HUD，并清除上一帧积累的视角输入。解绑旧 Pawn 时移除订阅，销毁 Pawn 输入组件时清除 Lua 连发计时器。
+- 接收死亡快照的客户端用同一状态驱动第三人称表现。使用兼容骨骼和动画蓝图的 Battle 身体网格播放现有 `MM_Death_Front_01` 一次并保持末帧。同一 Pawn 调试复活时恢复原动画蓝图。倒地动画只改变身体表现，角色碰撞和比赛规则由既有实现处理。动画通过软路径载入，其资源目录登记在 `Config/DefaultGame.ini` 的 Cook 列表中。
+- `BattleTestRevive` 恢复同一 Pawn 的存活与生命快照。重新按键时继续检查比赛阶段、菜单和武器。服务端正式死亡事件、生命期去重、计分和自动重生待对应任务接入。
+
+实现见 [BattleCharacter.cpp](../../Source/Project_FPS/Battle/BattleCharacter.cpp) 和 [BP_BattleCharacter.lua](../../Content/Script/Client/Characters/BP_BattleCharacter.lua)。关联契约见 [角色移动](CharacterMovement.md)、[武器系统](WeaponSystem.md) 和 [战斗 HUD](BattleHUD.md)。
+
+2026-12-09 接入客户端死亡清理与输入防护。RPC 签名和权威弹药规则不变。仓库检查、Lua 5.4 语法检查和 Lua 行为模拟通过。UE 5.8.4 `Project_FPSEditor Win64 Development` 在隔离副本编译通过。
+
+双客户端 PIE 脚本在 `Lvl_FirstPerson`／`BP_BattleGameMode` 正式开局后验证了死亡拦截 Lua 开火和换弹、换弹 Montage 与 HUD 状态结束、等待超过原换弹时长后弹药未转移、调试复活恢复开火和换弹，以及另一客户端继续开火。复测结束时未再触发 HUD 重建断言。UE 通用 PIE 测试将既有死亡日志的 `Error` 级别记录为失败，以上各项以场景断言为准。物理按键与连发中死亡、HUD 画面、移动和视角、新 Pawn 接管及真实致死一击仍待人工验收。
+
+2026-12-09 补充拥有者死亡提示、移动和视角门控以及第三人称倒地表现。现有复制字段、事件和 RPC 签名不变。UE 5.8.4 单文件编译、隔离副本 Editor 完整编译及仓库检查通过。双客户端 PIE 脚本确认死亡 HUD 可见、移动／观察／战斗入口禁用、对端第三人称网格切换倒地动画且对端控制正常；调试复活后 HUD、输入和对端动画蓝图都恢复。键鼠手感和最终画面待在可交互窗口验收。

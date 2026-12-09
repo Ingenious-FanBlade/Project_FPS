@@ -50,6 +50,33 @@ void ABattleGameMode::PostLogin(APlayerController* NewPlayer)
 {
 	Super::PostLogin(NewPlayer);
 
+#if WITH_EDITOR
+	const UWorld* MatchWorld = GetWorld();
+	const ABattleGameState* BattleState = GetBattleGameState();
+	ABattlePlayerState* JoiningPlayer = NewPlayer ? NewPlayer->GetPlayerState<ABattlePlayerState>() : nullptr;
+	if (bAllowDirectConnectAutoStart && MatchWorld && MatchWorld->WorldType == EWorldType::PIE
+		&& BattleState && JoiningPlayer && !JoiningPlayer->IsOnlyASpectator()
+		&& JoiningPlayer->GetTeam() == EBattleTeamId::None)
+	{
+		int32 RedCount = 0;
+		int32 BlueCount = 0;
+		for (const APlayerState* Player : BattleState->PlayerArray)
+		{
+			const ABattlePlayerState* BattlePlayer = Cast<ABattlePlayerState>(Player);
+			if (BattlePlayer && !BattlePlayer->IsOnlyASpectator())
+			{
+				RedCount += BattlePlayer->GetTeam() == EBattleTeamId::Red;
+				BlueCount += BattlePlayer->GetTeam() == EBattleTeamId::Blue;
+			}
+		}
+
+		const EBattleTeamId Team = RedCount <= BlueCount ? EBattleTeamId::Red : EBattleTeamId::Blue;
+		JoiningPlayer->SetTeam(Team);
+		UE_LOG(LogProject_FPS, Display, TEXT("PIE Battle team: PlayerId=%d Team=%s"),
+			JoiningPlayer->GetPlayerId(), Team == EBattleTeamId::Red ? TEXT("Red") : TEXT("Blue"));
+	}
+#endif
+
 	// M1 直连联调：Waiting 阶段凑够配置人数后自动进入倒计时。
 	// M3 起由 F03 的入场就绪与名单替代此路径。
 	if (GetMatchPhase() == EBattleMatchPhase::Waiting

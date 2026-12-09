@@ -10,11 +10,11 @@
 
 | 接口 | 调用方和时序 | 效果 |
 | --- | --- | --- |
-| `ABattlePlayerController::IsBattleMenuBlockingInput() -> bool` | 本地 Controller、Pawn 和 Lua 输入入口查询 | 菜单存在或退出已确认时为 `true`。移动、观察、跳跃、冲刺和 Lua 开火、换弹受此状态约束 |
+| `ABattlePlayerController::IsBattleMenuBlockingInput() -> bool` | 本地 Controller、Pawn 和 Lua 输入入口查询 | 菜单存在或退出已确认时为 `true`。移动、观察、跳跃、冲刺以及 Lua 和 C++ 的正常战斗输入受此状态约束 |
 | `ABattlePlayerController::CloseBattleMenu()` | 控件 Lua 处理 Esc 或「继续游戏」，Controller 在切图与结束时也调用 | 无菜单时直接返回。有菜单时移除控件，隐藏光标，清除本地按键缓存并恢复游戏输入模式 |
 | `ABattlePlayerController::ConfirmLeaveBattle()` | 确认面板上的「确认退出」调用 | 只接受本地已连接 Battle 客户端且确认面板可见时的首次调用。先标记退出并清理菜单和 HUD 绑定，再交给 UE `UEngine::HandleDisconnect` |
 | `UBattleMenuWidget::SetExitConfirmationVisible(bool bVisible)` | 控件 Lua 处理「退出对局」与「取消」 | `true` 显示确认面板并聚焦「取消」。`false` 回到菜单并聚焦「退出对局」 |
-| `ABattleCharacter::ReleaseLocalBattleInput()` | Controller 打开菜单时对当前本地 Pawn 调用 | 通过 `BP_ReleaseLocalBattleInput` 通知角色 Lua 清除连发定时器，结束跳跃按住状态，丢弃待消费的移动输入，并沿用已有的冲刺停止路径 |
+| `ABattleCharacter::ReleaseLocalBattleInput()` | 打开菜单、阶段收回权限或本地 Pawn 死亡时调用 | 通过 `BP_ReleaseLocalBattleInput` 通知角色 Lua 清除连发定时器，结束跳跃按住状态，丢弃待消费的移动输入，并沿用已有的冲刺停止路径 |
 
 菜单由 [BattlePlayerController.cpp](../../Source/Project_FPS/Battle/BattlePlayerController.cpp) 按需为本地玩家创建，最多同时存在一个实例。[BattleMenuWidget.cpp](../../Source/Project_FPS/Battle/UI/BattleMenuWidget.cpp) 构建原生 UMG 并处理焦点内的 Esc，[BattleMenu.lua](../../Content/Script/Client/UI/BattleMenu.lua) 消费 `BP_Continue`、`BP_RequestExit`、`BP_CancelExit` 和 `BP_ConfirmExit`。控件销毁时解绑按钮回调。Pawn 在菜单打开期间更换时，新 Pawn 仍服从 Controller 的输入门控。关闭菜单后，重新按下左键才能触发原有单发或连发流程。菜单打开前已经接受的权威换弹继续按原规则执行。
 
@@ -48,3 +48,5 @@
 - Lua 模拟验证通过，覆盖清除连发定时器、按键重新触发、换弹拦截、开火阶段限制和菜单回调。
 - UE 5.8.4 的 `Project_FPSEditor Win64 Development` 在项目原目录完成编译与链接。
 - 用户确认已完成双客户端验收。
+
+2026-12-09 F06-03 将 C++ 和 Lua 的正常换弹路径纳入相同的菜单与阶段门控。关闭菜单后，当前 Pawn 仍按死亡状态限制行为。菜单接口不变。[死亡触发与验证](HealthAndRespawn.md#f06-03-拥有者死亡处理)

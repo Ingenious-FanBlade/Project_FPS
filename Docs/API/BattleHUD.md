@@ -50,7 +50,7 @@ Shooter 模板的 `OnBulletCountUpdated` 只提供弹匣容量和当前弹数，
 | `bIsReloading` | `bool` | 是否显示换弹提示；`false` 时隐藏提示与进度条 |
 | `NormalizedProgress` | `float` | `0..1` 的换弹进度，越界值由显示层限制 |
 
-正式 Battle 路径读取复制的 `bIsReloading` 与 `ReloadStartServerTime`，使用 `AGameStateBase::GetServerWorldTimeSeconds()` 和武器配置的 `ReloadDuration` 计算归一化进度。仅换弹期间以 0.05 秒本地计时器刷新显示；完成、中断、Pawn 切换或 Controller 结束时清除计时器并传入 `false, 0`。该计时器只计算表现进度，不决定换弹完成或弹药转移。
+正式 Battle 路径读取复制的 `bIsReloading` 与 `ReloadStartServerTime`，使用 `AGameStateBase::GetServerWorldTimeSeconds()` 和武器配置的 `ReloadDuration` 计算归一化进度。仅换弹期间以 0.05 秒本地计时器刷新显示；拥有者确认死亡、换弹完成或中断、Pawn 切换或 Controller 结束时清除计时器并传入 `false, 0`。死亡期间到达的换弹状态快照不会重新打开进度，弹匣和备弹仍显示服务器复制值。该计时器只计算表现进度，不决定换弹完成或弹药转移。
 
 最小调用示例：
 
@@ -70,10 +70,10 @@ PlayerController->UpdateBattleHUDReload(bReloading, ReloadProgress);
 | --- | --- | --- |
 | `UpdateBattleHUDHitConfirmed()` | 无 | 仅在 F05 的服务器确认命中事件经过调用方去重后触发；重复调用会重启本地 0.35 秒标记 |
 | `UpdateBattleHUDDamageFeedback()` | 无 | 仅在 F06 的权威受伤事件经过调用方去重后触发；重复调用会重启本地 0.6 秒红色提示 |
-| `UpdateBattleHUDDeath(bIsDead, RemainingSeconds)` | `bool` 死亡状态；`float` 距服务器确认重生时刻的剩余秒数，非负、有限 | 调用方从服务器时间和截止时刻计算并持续刷新；`false` 隐藏提示；显示层不自行决定重生 |
+| `UpdateBattleHUDDeath(bIsDead, RemainingSeconds)` | `bool` 死亡状态；`float` 剩余秒数，`0` 可用于只提示阵亡 | `true` 显示屏幕遮罩和中央「已阵亡」，隐藏准星；只有正数剩余时间才显示倒计时；`false` 隐藏提示并恢复准星 |
 | `UpdateBattleHUDProtection(bProtected, RemainingSeconds)` | `bool` 保护状态；`float` 距服务器确认保护结束时刻的剩余秒数，非负、有限 | 调用方从服务器时间和截止时刻计算并持续刷新；`false` 隐藏提示；显示层不自行决定保护取消 |
 
-新入口目前没有正式 F05/F06 调用方。当前模板 `OnDamaged(float LifePercent)` 仍只驱动生命条，不触发服务器确认的命中、受伤或保护提示。时间值只有当前输入的显示意义；正式状态应在服务器通知、倒计时刷新及结束时继续传入。调用方负责按 `RoundId`、`LifeId`、Pawn 和事件编号过滤旧局、旧生命期与重复通知；本接口暂不携带这些标识。
+正式 Battle 控制器从当前 Pawn 的死亡快照调用死亡入口，传入 `0` 以显示阵亡提示。正式命中、受伤、重生截止时间和保护数据待接入。当前模板 `OnDamaged(float LifePercent)` 仍只驱动生命条。后续涉及时间的正式状态由调用方按服务器通知、Pawn 和生命期管理。
 
 最小接入示例（待 F05/F06 实现，不代表当前已接线）：
 
@@ -138,7 +138,7 @@ PIE 或本地游戏运行时可在控制台使用。每次重新启动 PIE 后�
 - Shooter 模板的死亡计时器到期后，角色先保存 Controller 和角色类，再销毁旧 Pawn 并显式调用 Controller 的 `RespawnTemplateCharacter`。UE 5.8 在 Pawn 的 `OnDestroyed` 广播前已解除占有，因此不能依赖该广播触发重生。Controller 优先使用本队标记的 PlayerStart，若没有则使用地图中的任意 PlayerStart；角色类未配置时回退到旧 Pawn 的类。此兼容路径仍是模板本地重生，不是 F06 的权威重生调度。
 - `EndPlay` 从视口移除 HUD 和触控控件；Widget 销毁时停止 Lua 显示流程。
 - 角色销毁时清空弹药显示并隐藏换弹提示；新 Pawn 重新绑定模板事件。
-- Pawn 切换、销毁和 Controller 结束时重置 F09-03 的短暂表现、死亡和保护状态；新 Pawn 接管后由未来的权威状态接收方重新填充。预览开启期间重置正式状态，不改变当前预览帧；关闭预览后恢复最新正式状态。
+- Pawn 切换、销毁和 Controller 结束时重置 F09-03 的短暂表现、死亡和保护状态。绑定新 Battle Pawn 时读取它的死亡快照。预览开启期间重置正式状态，不改变当前预览帧；关闭预览后恢复最新正式状态。
 - 正式 Controller 订阅当前 Battle Pawn 的血量变化，绑定及 HUD 创建时主动读取一次。没有有效 Pawn 或快照、旧 Pawn 已解绑时调用 `UpdateBattleHUDHealth(0, 0)`，显示 `-- / --`。有效零血仍显示 `0 / 最大生命值`。详见[生命与重生](HealthAndRespawn.md)。
 - 命中与受伤在预览开启时不进入正式表现缓存；预览关闭时清除预览的短暂效果。死亡与保护的正式数据在预览期间仍缓存，关闭预览时恢复。
 - 无效的控件类或创建失败只记录本地错误日志，不影响服务器权威状态。
@@ -205,3 +205,7 @@ F09-04 的本地菜单独立于 Battle HUD。打开或关闭时仍按原有规�
 
 - 2026-12-03 接入本地 Controller 对当前 Battle Pawn 的权威血量读取、变化通知和解绑清理。对外 HUD 契约不变。
 - UE 5.8.4 Editor 构建与仓库检查通过。两客户端、Listen Server 与 Pawn 切换的验收步骤见[生命与重生](HealthAndRespawn.md#5-人工验收)，运行结果待验证。
+
+2026-12-09 F06-03 接入当前 Pawn 的本地死亡通知，用于立即隐藏换弹进度，Pawn 解绑时移除订阅。世界正在卸载时跳过 HUD 创建，避免结束 PIE 时解除占有触发控件重建。HUD 对外更新入口和武器复制范围不变。[触发与验证](HealthAndRespawn.md#f06-03-拥有者死亡处理)
+
+2026-12-09 F06-03 复用同一死亡通知展示全屏遮罩、阵亡提示及准星切换。原显示入口签名不变，`RemainingSeconds=0` 为无倒计时的死亡提示。双客户端 PIE 脚本验证死亡面板可见且调试复活后收起，实际画面待人工验收。[触发与验证](HealthAndRespawn.md#f06-03-拥有者死亡处理)

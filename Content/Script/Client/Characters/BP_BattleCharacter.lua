@@ -13,33 +13,11 @@ local Gameplay = UE.UGameplayStatics
 local Math = UE.UKismetMathLibrary
 local System = UE.UKismetSystemLibrary
 local FireKeyName = "LeftMouseButton"
-local BattleInProgress = UE.EBattleMatchPhase.InProgress
 
 local FireMontage = UE.UObject.Load(
     "/Game/Variant_Shooter/Anims/FP_Rifle_Shoot_Montage")
 local ReloadSequence = UE.UObject.Load(
     "/Game/Characters/Mannequins/Anims/Rifle/MM_Rifle_Reload")
-
-local function getLocalRoundId(self, requiredPhase)
-    if not self:IsLocallyControlled() then
-        return
-    end
-
-    local controller = self:GetController()
-    if not controller or controller:IsBattleMenuBlockingInput() then
-        return
-    end
-
-    local state = Gameplay.GetGameState(self)
-    if not state or (requiredPhase and state.MatchPhase ~= requiredPhase) then
-        return
-    end
-
-    local roundId = state.RoundIdentity.RoundId
-    if roundId > 0 then
-        return roundId
-    end
-end
 
 local function getCombatContext(self)
     local weapon = self:GetWeaponComponent()
@@ -97,9 +75,9 @@ local function fireAndSchedule(self, roundId, definition)
 end
 
 function M:FirePressed()
-    local roundId = getLocalRoundId(self, BattleInProgress)
+    local roundId = self:GetLocalCombatRoundId()
     local definition = self.WeaponDefinition
-    if roundId and definition then
+    if roundId > 0 and definition then
         fireAndSchedule(self, roundId, definition)
     end
 end
@@ -114,13 +92,28 @@ end
 
 function M:BP_ReleaseLocalBattleInput()
     self:FireReleased()
+    if not self:IsBattleDead() then
+        return
+    end
+
+    local mesh = self.FirstPersonMesh
+    local anim = mesh and mesh:GetAnimInstance()
+    if anim then
+        if FireMontage then
+            anim:Montage_Stop(0.0, FireMontage)
+        end
+        if self.LocalReloadMontage then
+            anim:Montage_Stop(0.0, self.LocalReloadMontage)
+        end
+    end
+    self.LocalReloadMontage = nil
 end
 
 function M:ContinueFiring()
-    local roundId = getLocalRoundId(self, BattleInProgress)
+    local roundId = self:GetLocalCombatRoundId()
     local definition = self.WeaponDefinition
     local controller = self:GetController()
-    if not roundId or roundId ~= self.AutoFireRoundId or not definition or not definition.bFullAuto
+    if roundId <= 0 or roundId ~= self.AutoFireRoundId or not definition or not definition.bFullAuto
         or not controller or not controller:IsInputKeyDown(UE.EKeys[FireKeyName]) then
         self:FireReleased()
         return
@@ -134,8 +127,8 @@ function M:ReceiveEndPlay()
 end
 
 function M:ReloadPressed()
-    local roundId = getLocalRoundId(self)
-    if not roundId then
+    local roundId = self:GetLocalCombatRoundId()
+    if roundId <= 0 then
         return
     end
 
