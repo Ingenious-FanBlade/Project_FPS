@@ -5,7 +5,7 @@
 本模块实现 F08-01 在 M1 阶段的范围：公共比赛状态（GameState）、玩家公共状态（PlayerState）与 GameMode 阶段的持有者。服务器保存并复制状态，客户端只读取。
 
 - 实现状态：**M1 最小实现**。RoundId、比赛阶段、阶段截止时间、队伍、击杀与死亡已声明并复制；阶段推进仅有 `Waiting → Countdown → InProgress` 骨架。
-- 未实现：比分与胜负（F08-03）、结算与中止（F08-04）、清场与重置（F08-05）、分队（F08-02）、匹配名单（M3）。对应字段为 M2 预留，S1 恒定为零。
+- 未实现：比分与胜负（F08-03）、结算与中止（F08-04）、清场与重置（F08-05）、正式名单分队（F08-02）、匹配名单（M3）。
 - 调用方：F04-04（行为限制）读取阶段；F05-03（权威开火）校验阶段；F06-04／F06-05（重生与保护，**待与 F06 负责人对齐**）查询阶段许可；F09 读取阶段与时间用于展示。
 - 执行端：`ABattleGameMode`、`ABattleGameState`、`ABattlePlayerState` 的状态写入仅在服务器；客户端消费复制属性与 RepNotify。
 - 设计依据：[服务端设计第 2 节状态归属](../Design/03-server.md#2-状态归属)、[服务端设计第 3 节比赛生命周期](../Design/03-server.md#3-比赛生命周期)、[总览 F08](../Design/00-overview.md#63-可认领的功能与模块清单)。
@@ -114,7 +114,7 @@
 | 接口 | 执行端 | 说明 |
 | --- | --- | --- |
 | `GetTeam() : EBattleTeamId` | 两端 | 纯读 |
-| `SetTeam(EBattleTeamId)` | **仅服务器** | 非权威调用直接返回；M2 分队流程调用 |
+| `SetTeam(EBattleTeamId)` | **仅服务器** | PIE 直连联调在 `PostLogin` 调用；正式 M2 分队流程待接入 |
 
 ### `ABattleGameMode`
 
@@ -134,6 +134,7 @@
 | 入口 | 触发 | 结果 |
 | --- | --- | --- |
 | `PostInitializeComponents` | 地图初始化 | `AdvanceRoundId()` 后进入 `Waiting` |
+| `PostLogin` | PIE 世界且 `bAllowDirectConnectAutoStart` 为真，登录者未分队且非纯观战者 | 服务端先将玩家分到人数较少的一队，同人数时优先红队 |
 | `PostLogin` | 玩家进入且 `bAllowDirectConnectAutoStart` 为真、`GetNumPlayers() >= DirectConnectExpectedPlayers` | 进入 `Countdown`，写入截止时间并启动计时器 |
 | `OnCountdownFinished` | 倒计时到期 | 进入 `InProgress` |
 
@@ -178,6 +179,10 @@ StartCountdownSeconds=5.000000
 
 `/Game/FirstPerson/Lvl_FirstPerson` 的 World Settings 已将 GameMode Override 设为 `BP_BattleGameMode`。该蓝图继承 `ABattleGameMode`，并将 Default Pawn Class 设为 `BP_BattleCharacter`。打开地图直接运行 PIE 即可使用这组配置。
 
+PIE 直连启用时，服务器在 `PostLogin` 先分队，再判断是否进入开局倒计时。首两名未分队的参战者分别进入红队和蓝队。已分队玩家保留当前队伍，纯观战者跳过分配。队伍随原有 `TeamId` 复制。这个入口受编辑器构建和 PIE WorldType 限制。
+
+2026-12-09 接入 PIE 直连分队，沿用 `SetTeam`、`TeamId` 复制及开局阶段接口。UE 5.8.4 Editor 模块编译通过。双客户端 PIE 验证两名玩家分属红蓝，四次服务端有效命中使蓝队角色血量从 100 降至 0，蓝队客户端收到零血和阵亡 HUD。UE 通用 PIE 自动化将既有的死亡 `Error` 日志计为失败，分队、扣血及阵亡场景断言通过。
+
 其他地图可在 World Settings 指定 `BP_BattleGameMode`。需要用 URL 显式选择时，给地图名附加以下参数。
 
 ```text
@@ -200,7 +205,7 @@ StartCountdownSeconds=5.000000
 | --- | --- |
 | 阶段 `Ended`／`Aborted`／`Resetting` 的转换 | **未实现**（M2 F08-04／F08-05） |
 | 比分、胜负、平局 | **未实现**（M2 F08-03） |
-| 分队写入 `TeamId` | **未实现**（M2 F08-02） |
+| 分队写入 `TeamId` | 已用于 PIE 直连联调；正式名单分队待 M2 F08-02 |
 | 空队中止 | **未实现**（M2） |
 | 地图重置与 RoundId 再生成 | **未实现**（M2 F08-05 调用 `AdvanceRoundId()`）；当前仅提供 `ForceAdvanceRound` 调试入口 |
 | 匹配名单与入场就绪 | **未实现**（M3 F03） |

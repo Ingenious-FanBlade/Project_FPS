@@ -213,12 +213,32 @@ void UBattleHUDWidget::SetDamageDisplay(float Opacity)
 
 void UBattleHUDWidget::SetDeathDisplay(bool bIsDead, float RemainingSeconds)
 {
-	if (DeathPanel && DeathText)
+	if (!DeathPanel || !DeathText)
 	{
-		DeathPanel->SetVisibility(bIsDead ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-		DeathText->SetText(FText::Format(
-			LOCTEXT("RespawnCountdown", "等待重生  {0} 秒"),
-			FText::AsNumber(FMath::CeilToInt(FMath::Max(0.0f, RemainingSeconds)))));
+		return;
+	}
+
+	const ESlateVisibility DeathVisibility = bIsDead ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
+	DeathPanel->SetVisibility(DeathVisibility);
+	if (UWidget* DeathOverlay = WidgetTree->FindWidget(TEXT("DeathOverlay")))
+	{
+		DeathOverlay->SetVisibility(DeathVisibility);
+	}
+	for (const FName Name : {FName(TEXT("CrosshairVertical")), FName(TEXT("CrosshairHorizontal"))})
+	{
+		if (UWidget* Crosshair = WidgetTree->FindWidget(Name))
+		{
+			Crosshair->SetVisibility(bIsDead ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+		}
+	}
+
+	if (bIsDead)
+	{
+		const bool bHasCountdown = FMath::IsFinite(RemainingSeconds) && RemainingSeconds > 0.0f;
+		DeathText->SetText(bHasCountdown
+			? FText::Format(LOCTEXT("RespawnCountdown", "已阵亡  ·  {0} 秒后重生"),
+				FText::AsNumber(FMath::CeilToInt(RemainingSeconds)))
+			: LOCTEXT("DeathConfirmed", "已阵亡"));
 	}
 }
 
@@ -318,13 +338,22 @@ void UBattleHUDWidget::BuildNativeLayout()
 	HitSlot->SetSize(FVector2D(100.0f, 30.0f));
 	SetHitDisplay(false);
 
+	UBorder* DeathOverlay = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("DeathOverlay"));
+	DeathOverlay->SetBrushColor(FLinearColor(0.045f, 0.008f, 0.015f, 0.58f));
+	UCanvasPanelSlot* DeathOverlaySlot = RootCanvas->AddChildToCanvas(DeathOverlay);
+	DeathOverlaySlot->SetAnchors(FAnchors(0.0f, 0.0f, 1.0f, 1.0f));
+	DeathOverlaySlot->SetOffsets(FMargin(0.0f));
+	DeathOverlaySlot->SetZOrder(8);
+
 	DeathPanel = MakePanel(WidgetTree, TEXT("DeathPanel"));
+	DeathPanel->SetBrushColor(FLinearColor(0.10f, 0.025f, 0.035f, 0.96f));
+	DeathPanel->SetVerticalAlignment(VAlign_Center);
 	UCanvasPanelSlot* DeathSlot = RootCanvas->AddChildToCanvas(DeathPanel);
 	DeathSlot->SetAnchors(FAnchors(0.5f, 0.5f));
-	DeathSlot->SetAlignment(FVector2D(0.5f, 0.0f));
-	DeathSlot->SetPosition(FVector2D(0.0f, 85.0f));
-	DeathSlot->SetSize(FVector2D(280.0f, 65.0f));
-	DeathText = MakeText(WidgetTree, TEXT("DeathText"), FText::GetEmpty(), 22);
+	DeathSlot->SetAlignment(FVector2D(0.5f, 0.5f));
+	DeathSlot->SetSize(FVector2D(400.0f, 88.0f));
+	DeathSlot->SetZOrder(9);
+	DeathText = MakeText(WidgetTree, TEXT("DeathText"), FText::GetEmpty(), 30);
 	DeathText->SetJustification(ETextJustify::Center);
 	DeathPanel->SetContent(DeathText);
 	SetDeathDisplay(false, 0.0f);

@@ -1,6 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Battle/BattleCharacter.h"
+#include "Animation/AnimSequence.h"
+#include "Animation/AnimSingleNodeInstance.h"
 #include "Battle/BattleGameMode.h"
 #include "Battle/BattleGameState.h"
 #include "Battle/BattlePlayerController.h"
@@ -13,12 +15,48 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "EnhancedInputComponent.h"
+#include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "InputAction.h"
 #include "Net/UnrealNetwork.h"
 #include "Project_FPS.h"
 #include "ShooterWeapon.h"
 #include "TimerManager.h"
+#include "UObject/SoftObjectPtr.h"
+
+namespace
+{
+	void UpdateBattleDeathPose(ABattleCharacter& Character, bool bIsDead)
+	{
+		if (Character.IsNetMode(NM_DedicatedServer))
+		{
+			return;
+		}
+
+		USkeletalMeshComponent* BodyMesh = Character.GetMesh();
+		static const TSoftObjectPtr<UAnimSequence> DeathPose(
+			FSoftObjectPath(TEXT("/Game/Characters/Mannequins/Anims/Death/MM_Death_Front_01.MM_Death_Front_01")));
+
+		if (bIsDead && BodyMesh->GetAnimationMode() == EAnimationMode::AnimationBlueprint)
+		{
+			const USkeletalMesh* SkeletalMesh = BodyMesh->GetSkeletalMeshAsset();
+			if (UAnimSequence* Sequence = DeathPose.LoadSynchronous();
+				SkeletalMesh && Sequence && SkeletalMesh->GetSkeleton() == Sequence->GetSkeleton())
+			{
+				BodyMesh->PlayAnimation(Sequence, false);
+			}
+		}
+		else if (!bIsDead)
+		{
+			const UAnimSingleNodeInstance* Instance = BodyMesh->GetSingleNodeInstance();
+			const UAnimSequence* Sequence = DeathPose.Get();
+			if (Instance && Sequence && Instance->GetAnimationAsset() == Sequence)
+			{
+				BodyMesh->SetAnimationMode(EAnimationMode::AnimationBlueprint);
+			}
+		}
+	}
+}
 
 ABattleCharacter::ABattleCharacter()
 {
@@ -95,7 +133,38 @@ void ABattleCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out
 
 void ABattleCharacter::OnRep_CurrentHealth()
 {
+	RefreshLocalDeathState();
 	OnCurrentHealthChanged.Broadcast();
+}
+
+void ABattleCharacter::OnRep_IsAlive()
+{
+	RefreshLocalDeathState();
+}
+
+void ABattleCharacter::RefreshLocalDeathState()
+{
+	const bool bIsDead = IsBattleDead();
+	UpdateBattleDeathPose(*this, bIsDead);
+
+	const AController* OwningController = GetController();
+	if (!IsLocallyControlled() || !OwningController || OwningController->GetPawn() != this)
+	{
+		return;
+	}
+
+	if (bHandledLocalDeath == bIsDead)
+	{
+		return;
+	}
+
+	bHandledLocalDeath = bIsDead;
+	if (bIsDead)
+	{
+		ReleaseLocalBattleInput();
+		GetCharacterMovement()->StopMovementImmediately();
+	}
+	OnLocalDeathStateChanged.Broadcast();
 }
 
 void ABattleCharacter::ApplyDamageEntry(const FBattleShotResult& ShotResult)
@@ -125,7 +194,7 @@ void ABattleCharacter::ApplyDamageEntry(const FBattleShotResult& ShotResult)
 	if (CurrentHealth <= 0.0f)
 	{
 		bIsAlive = false;
-		HandleDeath(); // F06-03 实现具体逻辑
+		HandleDeath();
 	}
 
 	// Listen Server 本地角色不会收到自己的 RepNotify。
@@ -225,6 +294,24 @@ void ABattleCharacter::HandleDeath()
 	// F05-05：死亡后必须立即中断换弹，避免计时器在死亡期间继续跑并填弹。
 	// 该项由 F05 侧主动补上，F06-03 完整实现时可直接复用 InterruptReload 入口。
 	InterruptReload(TEXT("Death"));
+	RefreshLocalDeathState();
+}
+
+void ABattleCharacter::PawnClientRestart()
+{
+	Super::PawnClientRestart();
+	UpdateInputPermission();
+	RefreshLocalDeathState();
+}
+
+void ABattleCharacter::DestroyPlayerInputComponent()
+{
+	if (InputComponent)
+	{
+		BP_ReleaseLocalBattleInput();
+	}
+	bHandledLocalDeath = false;
+	Super::DestroyPlayerInputComponent();
 }
 
 void ABattleCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
@@ -293,7 +380,7 @@ void ABattleCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCom
 		}
 	}
 
-	// TODO(S3-F02/F05-02): 开火输入当前由 BP_BattleCharacter 蓝图绑定，C++ 侧未绑定 FireAction。
+	// 开火由 BP_BattleCharacter.lua 绑定，C++ 侧未绑定 FireAction。
 }
 
 void ABattleCharacter::EquipFromDefinition()
@@ -801,56 +888,29 @@ void ABattleCharacter::EndPlay(EEndPlayReason::Type EndPlayReason)
 	Super::EndPlay(EndPlayReason);
 }
 
+int32 ABattleCharacter::GetLocalCombatRoundId() const
+{
+	const ABattlePlayerController* BattleController = Cast<ABattlePlayerController>(GetController());
+	if (!IsLocallyControlled() || !BattleController || BattleController->GetPawn() != this
+		|| BattleController->IsBattleMenuBlockingInput() || IsBattleDead())
+	{
+		return 0;
+	}
+
+	const ABattleGameState* BattleGameState = GetWorld() ? GetWorld()->GetGameState<ABattleGameState>() : nullptr;
+	if (!BattleGameState || BattleGameState->GetMatchPhase() != EBattleMatchPhase::InProgress)
+	{
+		return 0;
+	}
+	return FMath::Max(0, BattleGameState->GetRoundIdentity().RoundId);
+}
+
 void ABattleCharacter::Input_Reload()
 {
-	// 死亡后不允许发起换弹。仅在本端有权威存活快照时判定；服务器侧由 Server_Reload 再校验一次。
-	if (!bIsAlive)
+	if (const int32 RoundId = GetLocalCombatRoundId(); RoundId > 0)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("%s: reload input ignored, character is dead."), *GetName());
-		return;
+		Server_Reload(RoundId, 0, ++LocalReloadRequestIdCounter);
 	}
-
-	// 服务器主机（Listen Server）直接走服务器实现，客户端走 RPC。
-	if (HasAuthority())
-	{
-		// 服务器本地输入：自行生成请求编号。
-		const int32 ReloadRequestId = ++LocalReloadRequestIdCounter;
-
-		int32 ClientRoundId = 0;
-		if (const ABattleGameState* BattleGameState = GetWorld() ? GetWorld()->GetGameState<ABattleGameState>() : nullptr)
-		{
-			ClientRoundId = BattleGameState->GetRoundIdentity().RoundId;
-		}
-
-		Server_Reload_Implementation(ClientRoundId, 0, ReloadRequestId);
-		return;
-	}
-
-	if (!IsLocallyControlled())
-	{
-		return;
-	}
-
-	// 换弹请求编号必须在本地严格递增，否则会被服务端的幂等去重静默丢弃。
-	const int32 ReloadRequestId = ++LocalReloadRequestIdCounter;
-
-	// RoundId 必须取自复制的 GameState；GameMode 仅存在于服务器。
-	const UWorld* World = GetWorld();
-	const ABattleGameState* BattleGameState = World ? World->GetGameState<ABattleGameState>() : nullptr;
-	if (!BattleGameState)
-	{
-		UE_LOG(LogProject_FPS, Warning, TEXT("%s: reload ignored, BattleGameState not available."), *GetName());
-		return;
-	}
-
-	const int32 ClientRoundId = BattleGameState->GetRoundIdentity().RoundId;
-	if (ClientRoundId <= 0)
-	{
-		UE_LOG(LogProject_FPS, Warning, TEXT("%s: reload ignored, RoundId not replicated yet."), *GetName());
-		return;
-	}
-
-	Server_Reload(ClientRoundId, 0, ReloadRequestId);
 }
 
 bool ABattleCharacter::Server_Reload_Validate(int32 ClientRoundId, int32 ClientLifeId, int32 ReloadRequestId)
@@ -1042,10 +1102,17 @@ void ABattleCharacter::Multicast_ReloadEffect_Implementation(int32 ReloadRequest
 
 //~Begin F04-04 冲刺与移动门控
 
+bool ABattleCharacter::IsMoveInputIgnored() const
+{
+	const ABattleGameState* BattleGameState = GetWorld() ? GetWorld()->GetGameState<ABattleGameState>() : nullptr;
+	return Super::IsMoveInputIgnored()
+		|| (IsLocallyControlled() && (IsBattleDead()
+			|| (BattleGameState && !PhaseAllowsMoveOrAttack(BattleGameState->GetMatchPhase()))));
+}
+
 void ABattleCharacter::DoJumpStart()
 {
-	const AController* OwningController = GetController();
-	if (OwningController && !OwningController->IsMoveInputIgnored())
+	if (GetController() && !IsMoveInputIgnored())
 	{
 		Super::DoJumpStart();
 	}
@@ -1054,8 +1121,7 @@ void ABattleCharacter::DoJumpStart()
 
 void ABattleCharacter::Input_StartSprint()
 {
-	const ABattlePlayerController* BattleController = Cast<ABattlePlayerController>(GetController());
-	if (BattleController && BattleController->IsBattleMenuBlockingInput())
+	if (!IsLocallyControlled() || IsMoveInputIgnored())
 	{
 		return;
 	}
@@ -1175,7 +1241,7 @@ void ABattleCharacter::OnRep_IsSprinting()
 	// 本地预测与权威不一致时，以权威为准纠正。
 	if (IsLocallyControlled())
 	{
-		bLocalSprintPredicted = bIsSprinting;
+		bLocalSprintPredicted = bIsSprinting && !IsBattleDead();
 	}
 
 	ApplySprintSpeed();
@@ -1215,8 +1281,8 @@ void ABattleCharacter::HandleMatchPhaseChanged(EBattleMatchPhase NewPhase)
 	if (HasAuthority())
 	{
 		UpdateMovementPermission();
-		UpdateInputPermission();
 	}
+	UpdateInputPermission();
 
 	LastKnownPhase = NewPhase;
 }
@@ -1224,7 +1290,7 @@ void ABattleCharacter::HandleMatchPhaseChanged(EBattleMatchPhase NewPhase)
 bool ABattleCharacter::PhaseAllowsMoveOrAttack(EBattleMatchPhase Phase)
 {
 	// 与 ABattleGameMode::CanMove / CanAttack 的矩阵保持一致。
-	// 仅用于识别权限丢失，不参与实际许可判定。
+	// 用于本地移动输入和识别阶段权限丢失。
 	switch (Phase)
 	{
 	case EBattleMatchPhase::Waiting:
@@ -1289,25 +1355,34 @@ void ABattleCharacter::HandlePhasePermissionLost(EBattleMatchPhase PreviousPhase
 
 void ABattleCharacter::UpdateInputPermission()
 {
-	if (!HasAuthority())
-	{
-		return;
-	}
-
 	const UWorld* World = GetWorld();
 	const ABattleGameMode* BattleGameMode = World ? World->GetAuthGameMode<ABattleGameMode>() : nullptr;
 	const ABattlePlayerState* BattlePlayerState = GetPlayerState<ABattlePlayerState>();
 
 	// EnableInput／DisableInput 只接受 APlayerController，需从 AController 安全转型。
 	APlayerController* OwningPlayerController = Cast<APlayerController>(GetController());
-
-	if (!BattleGameMode || !BattlePlayerState || !OwningPlayerController)
+	if (!OwningPlayerController)
 	{
 		return;
 	}
 
-	// 与移动许可保持一致：允许移动的阶段同时恢复输入。
-	if (BattleGameMode->CanMove(BattlePlayerState))
+	// APawn 的 InputEnabled 标志不复制。客户端按同一阶段矩阵独立恢复输入。
+	const ABattleGameState* BattleGameState = World ? World->GetGameState<ABattleGameState>() : nullptr;
+	bool bPhaseAllowsInput;
+	if (BattleGameMode && BattlePlayerState)
+	{
+		bPhaseAllowsInput = BattleGameMode->CanMove(BattlePlayerState);
+	}
+	else if (IsLocallyControlled() && BattleGameState)
+	{
+		bPhaseAllowsInput = PhaseAllowsMoveOrAttack(BattleGameState->GetMatchPhase());
+	}
+	else
+	{
+		return;
+	}
+
+	if (bPhaseAllowsInput)
 	{
 		EnableInput(OwningPlayerController);
 	}
@@ -1614,6 +1689,7 @@ bool ABattleCharacter::DebugReviveSelf()
 	// 仅恢复生命与存活位；不重置弹药、不重置位置（属 F06-04 重生调度）。
 	CurrentHealth = MaxHealth;
 	bIsAlive = true;
+	RefreshLocalDeathState();
 	OnCurrentHealthChanged.Broadcast();
 
 	return true;

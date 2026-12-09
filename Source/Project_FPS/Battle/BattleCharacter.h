@@ -44,7 +44,7 @@ struct FDamageDecision
  * F05-01 实现：开启复制，出生时（仅服务器）按 UBattleWeaponDefinition 生成武器
  * 并提交权威初始弹药；弹药存于 UBattleWeaponComponent。开火（F05-03）、
  * 射线与伤害（F05-04）、换弹（F05-05）未实现。
- * F06-01 实现：权威生命、存活状态、统一伤害入口。F06-02/03/04/05 未实现
+ * F06-01 实现权威生命与存活状态；F06-03 客户端消费死亡状态。
  */
 UCLASS(config = Game)
 class PROJECT_FPS_API ABattleCharacter : public AProject_FPSCharacter, public IShooterWeaponHolder
@@ -56,7 +56,7 @@ public:
 	/** Constructor */
 	ABattleCharacter();
 
-	/** End held local actions before the Battle menu takes input focus. */
+	/** End held local actions when the menu, phase or death removes input permission. */
 	void ReleaseLocalBattleInput();
 
 protected:
@@ -144,7 +144,7 @@ protected:
 	/** 返回该阶段是否允许移动或攻击，用于识别权限丢失。与 GameMode 权限矩阵保持一致。 */
 	static bool PhaseAllowsMoveOrAttack(EBattleMatchPhase Phase);
 
-	/** 依据当前阶段设置或恢复输入可用状态。执行端：仅服务器（对拥有者客户端生效）。 */
+	/** 依据当前阶段更新本端 Pawn 输入标志。执行端：服务器和本地拥有者。 */
 	void UpdateInputPermission();
 
 	/** 本地输入：按下冲刺键。 */
@@ -223,6 +223,9 @@ protected:
 
 	/** 绑定射击输入。F05-03 接入开火请求入口。 */
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
+	virtual void PawnClientRestart() override;
+	virtual void DestroyPlayerInputComponent() override;
+	virtual bool IsMoveInputIgnored() const override;
 	virtual void DoJumpStart() override;
 
 	/** 按当前配置生成并装备武器。执行端：仅服务器。 */
@@ -258,6 +261,17 @@ public:
 	/** 返回当前是否存活（只读）。 */
 	UFUNCTION(BlueprintPure, Category = "Battle|Health")
 	bool GetIsAlive() const { return bIsAlive; }
+
+	/** Local input and UI gate. An initial health value of -1 is not death. */
+	UFUNCTION(BlueprintPure, Category = "Battle|Health")
+	bool IsBattleDead() const { return !bIsAlive || CurrentHealth == 0.0f; }
+
+	/** Current round for normal local attack/reload input, or 0 when blocked. */
+	UFUNCTION(BlueprintPure, Category = "Battle|Input")
+	int32 GetLocalCombatRoundId() const;
+
+	/** Local notification after the owning pawn enters or leaves the dead state. */
+	FSimpleMulticastDelegate OnLocalDeathStateChanged;
 
 	//~End F06-01 生命与伤害
 
@@ -390,15 +404,21 @@ protected:
 	float MaxHealth = 100.0f;
 
 	/** 存活状态。服务器权威，供 F05 校验链（Server_Fire 第 6 步）及伤害入口使用。 */
-	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Battle|Health")
+	UPROPERTY(ReplicatedUsing = OnRep_IsAlive, BlueprintReadOnly, Category = "Battle|Health")
 	bool bIsAlive = true;
 
-	/** 生命周期内处理死亡的占位函数。F06-03 将实现停止角色能力、中断换弹、广播死亡事件。 */
+	/** 权威死亡后中断换弹，并同步 Listen Server 本地角色。 */
 	void HandleDeath();
 
 	/** 客户端收到权威血量后通知本地订阅方。 */
 	UFUNCTION()
 	void OnRep_CurrentHealth();
+
+	UFUNCTION()
+	void OnRep_IsAlive();
+
+	void RefreshLocalDeathState();
+	bool bHandledLocalDeath = false;
 
 	//~End F06-01 生命与伤害
 

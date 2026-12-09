@@ -11,13 +11,13 @@
 ### `ApplyDamageEntry`
 - **函数签名**：`void ApplyDamageEntry(const FBattleShotResult& ShotResult)`
 - **执行端**：仅服务器。
-- **职责**：从命中角色的生命扣减 `FinalDamage`，将结果限制在 `[0, MaxHealth]`。首次归零时将 `bIsAlive` 设为 `false`，调用 `HandleDeath` 记录一次死亡。
+- **职责**：从命中角色的生命扣减 `FinalDamage`，将结果限制在 `[0, MaxHealth]`。首次归零时将 `bIsAlive` 设为 `false`，调用 `HandleDeath` 中断换弹并记录日志。
 - **前置条件**：调用方在服务器确认 `Result.Victim` 有效后，将结果提交给该角色。入口在非权威端或角色已死亡时直接返回。
 
 ### `DecideDamage`
 - **函数签名**：`FDamageDecision DecideDamage(const FBattleShotResult& ShotResult)`（`BlueprintNativeEvent`）
 - **执行端**：仅服务器。
-- **职责**：伤害规则决策。C++ 默认实现执行敌我过滤与重生保护判定；Lua 侧可覆写以接入自定义规则。`ApplyDamageEntry` 只消费返回的 `bAllowDamage`，不重复实现规则。
+- **职责**：伤害规则决策。C++ 默认实现执行敌我过滤与重生保护判定；Lua 侧可覆写以接入自定义规则。`ApplyDamageEntry` 只消费返回的 `bAllowDamage`，不重复实现规则。PIE 直连服务器为联调玩家提供红蓝队伍，使两名玩家可按既有规则互相造成伤害。[PIE 分队入口](MatchState.md#7-激活方式)
 - **默认规则**：
   - 友军伤害关闭：`Shooter` 与 `Victim` 的 `ABattlePlayerState::GetTeam()` 相同则拒绝（`Shooter` 为空视为环境伤害，不过滤；`Shooter == Victim` 不过滤，保留自身手雷伤害）。
   - 重生保护：`IsSpawnProtected()` 为真则拒绝。
@@ -29,7 +29,7 @@
 
 ## 3. 复制属性
 - `CurrentHealth` (float)：当前生命值，通过 RepNotify 同步相关客户端。初始 `-1` 表示尚无快照，`0` 是有效零血。最大生命值沿用角色类默认配置，默认 100。
-- `bIsAlive` (bool)：存活状态。
+- `bIsAlive` (bool)：权威存活状态，复制范围沿用既有设置。客户端由 `OnRep_IsAlive` 与血量通知共同驱动[拥有者死亡处理](HealthAndRespawn.md#f06-03-拥有者死亡处理)。
 
 ## 4. 对接说明
 - 已在 F05 的 `Server_Fire_Implementation` 中，用 `bIsAlive` 替换了原存活校验占位符。
@@ -41,7 +41,7 @@
 - Lua 侧 `DecideDamage` 覆写未实现；需先完成 Dedicated Server 上的 UnLua 运行验证（见 WeaponSystem.md 第 10 节）。
 - `SpawnProtectionEndTime` 的客户端复制与 HUD 提示属 F06-05。
 - 主动攻击取消保护属 F06-05，`EndSpawnProtection` 接口已提供。
-- `HandleDeath` 具体实现待 F06-03。
+- 服务端正式死亡事件、致死来源与按生命期去重待接入。
 - `VictimLifeId` 填充待 F06-04。
 - 独立 Dedicated Server 环境下的伤害同步与规则拦截待验证。
 

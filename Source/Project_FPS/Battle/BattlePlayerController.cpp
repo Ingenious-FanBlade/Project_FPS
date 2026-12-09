@@ -27,12 +27,14 @@ ABattlePlayerController::ABattlePlayerController()
 
 bool ABattlePlayerController::IsMoveInputIgnored() const
 {
-	return IsBattleMenuBlockingInput() || Super::IsMoveInputIgnored();
+	const ABattleCharacter* BattlePawn = IsLocalPlayerController() ? GetPawn<ABattleCharacter>() : nullptr;
+	return IsBattleMenuBlockingInput() || (BattlePawn && BattlePawn->IsBattleDead()) || Super::IsMoveInputIgnored();
 }
 
 bool ABattlePlayerController::IsLookInputIgnored() const
 {
-	return IsBattleMenuBlockingInput() || Super::IsLookInputIgnored();
+	const ABattleCharacter* BattlePawn = IsLocalPlayerController() ? GetPawn<ABattleCharacter>() : nullptr;
+	return IsBattleMenuBlockingInput() || (BattlePawn && BattlePawn->IsBattleDead()) || Super::IsLookInputIgnored();
 }
 
 void ABattlePlayerController::BeginPlay()
@@ -563,7 +565,9 @@ void ABattlePlayerController::Server_BattleForceNewRound_Implementation()
 
 void ABattlePlayerController::EnsureBattleHUD()
 {
-	if (!IsLocalPlayerController() || GetNetMode() == NM_DedicatedServer || IsValid(BattleHUD) || !BattleHUDClass)
+	const UWorld* World = GetWorld();
+	if (!World || World->bIsTearingDown || !IsLocalPlayerController() || GetNetMode() == NM_DedicatedServer
+		|| IsValid(BattleHUD) || !BattleHUDClass)
 	{
 		return;
 	}
@@ -677,6 +681,21 @@ void ABattlePlayerController::RefreshPawnBinding()
 			BoundBattlePawn = BattleCharacter;
 			BattleCharacter->OnDestroyed.AddUniqueDynamic(this, &ABattlePlayerController::HandleBoundPawnDestroyed);
 			BattleCharacter->OnCurrentHealthChanged.AddUObject(this, &ABattlePlayerController::HandleCurrentHealthChanged);
+			BattleCharacter->OnLocalDeathStateChanged.AddWeakLambda(this, [this]()
+			{
+				const ABattleCharacter* CurrentPawn = BoundBattlePawn.Get();
+				if (CurrentPawn && CurrentPawn == GetPawn())
+				{
+					const bool bIsDead = CurrentPawn->IsBattleDead();
+					if (bIsDead)
+					{
+						RotationInput = FRotator::ZeroRotator;
+					}
+					UpdateBattleHUDDeath(bIsDead, 0.0f);
+					HandleWeaponStateChanged();
+				}
+			});
+			UpdateBattleHUDDeath(BattleCharacter->IsBattleDead(), 0.0f);
 		}
 		if (IsValid(WeaponComponent))
 		{
@@ -704,6 +723,7 @@ void ABattlePlayerController::UnbindFromBattlePawn()
 	if (ABattleCharacter* CurrentBoundPawn = BoundBattlePawn.Get())
 	{
 		CurrentBoundPawn->OnCurrentHealthChanged.RemoveAll(this);
+		CurrentBoundPawn->OnLocalDeathStateChanged.RemoveAll(this);
 		CurrentBoundPawn->OnDestroyed.RemoveDynamic(this, &ABattlePlayerController::HandleBoundPawnDestroyed);
 	}
 
@@ -733,7 +753,8 @@ void ABattlePlayerController::HandleCurrentHealthChanged()
 void ABattlePlayerController::HandleWeaponStateChanged()
 {
 	UBattleWeaponComponent* WeaponComponent = BoundWeaponComponent.Get();
-	if (!IsValid(WeaponComponent))
+	const ABattleCharacter* BattleCharacter = BoundBattlePawn.Get();
+	if (!IsValid(WeaponComponent) || !IsValid(BattleCharacter) || BattleCharacter != GetPawn())
 	{
 		UpdateBattleHUDAmmo(0, 0);
 		RefreshReloadHUD();
@@ -743,7 +764,7 @@ void ABattlePlayerController::HandleWeaponStateChanged()
 	UpdateBattleHUDAmmo(WeaponComponent->GetMagazineAmmo(), WeaponComponent->GetReserveAmmo());
 
 	UWorld* World = GetWorld();
-	if (!WeaponComponent->IsReloading() || !World)
+	if (BattleCharacter->IsBattleDead() || !WeaponComponent->IsReloading() || !World)
 	{
 		if (World)
 		{
@@ -766,7 +787,8 @@ void ABattlePlayerController::RefreshReloadHUD()
 	UBattleWeaponComponent* WeaponComponent = BoundWeaponComponent.Get();
 	ABattleCharacter* BattleCharacter = BoundBattlePawn.Get();
 	UWorld* World = GetWorld();
-	if (!IsValid(WeaponComponent) || !IsValid(BattleCharacter) || !World || !WeaponComponent->IsReloading())
+	if (!IsValid(WeaponComponent) || !IsValid(BattleCharacter) || BattleCharacter != GetPawn()
+		|| BattleCharacter->IsBattleDead() || !World || !WeaponComponent->IsReloading())
 	{
 		if (World)
 		{
