@@ -7,7 +7,7 @@
 - 调用方：模板路径使用本地 `AShooterPlayerController`；正式 Battle 路径使用 `ABattlePlayerController`（见第 8 节），由武器与角色权威血量接线调用公开更新函数。
 - 执行端：拥有本地玩家的客户端；Dedicated Server 不创建控件。
 - 权威归属：本模块没有玩法权威，不扣血、不消耗弹药、不决定换弹开始或完成，也不发送 RPC。
-- 当前实现：F09-03 原生控件、Lua 显示流程和本地预览已加入；正式 Battle 路径已接入 F05 拥有者可见的弹匣、备用弹药、换弹状态和服务器开始时间，以及 F06-01 权威血量。命中确认、受伤事件、死亡截止时间和重生保护数据仍待接入，因此 F09-03 联机验收未完成。
+- 当前实现：F09-03 原生控件、Lua 显示流程和本地预览已加入；正式 Battle 路径已接入 F05 拥有者可见的弹匣、备用弹药、换弹状态和服务器开始时间，以及 F06-01 权威血量。F06-04 已接入拥有者重生截止时间。命中确认、受伤事件和重生保护数据仍待接入。
 - F09-02 的等待与开局提示已接入正式 Battle 路径，用户已确认功能测试通过。
 - 设计依据：[客户端设计](../Design/02-client.md)、[玩法设计](../Design/01-gameplay.md)。
 
@@ -64,7 +64,7 @@ PlayerController->UpdateBattleHUDReload(bReloading, ReloadProgress);
 
 ### F09-03 显示入口
 
-以下同样是本地 `AShooterPlayerController` 的 `BlueprintCallable`、无返回值入口，不发送 RPC、不改变生命或重生状态。仅拥有者客户端创建 HUD；Dedicated Server 调用不会创建控件。
+以下同样是本地 `AShooterPlayerController` 和 `ABattlePlayerController` 的 `BlueprintCallable`、无返回值入口，不发送 RPC、不改变生命或重生状态。仅拥有者客户端创建 HUD；Dedicated Server 调用不会创建控件。
 
 | 入口 | 输入及含义 | 调用约束 |
 | --- | --- | --- |
@@ -73,9 +73,9 @@ PlayerController->UpdateBattleHUDReload(bReloading, ReloadProgress);
 | `UpdateBattleHUDDeath(bIsDead, RemainingSeconds)` | `bool` 死亡状态；`float` 剩余秒数，`0` 可用于只提示阵亡 | `true` 显示屏幕遮罩和中央「已阵亡」，隐藏准星；只有正数剩余时间才显示倒计时；`false` 隐藏提示并恢复准星 |
 | `UpdateBattleHUDProtection(bProtected, RemainingSeconds)` | `bool` 保护状态；`float` 距服务器确认保护结束时刻的剩余秒数，非负、有限 | 调用方从服务器时间和截止时刻计算并持续刷新；`false` 隐藏提示；显示层不自行决定保护取消 |
 
-正式 Battle 控制器从当前 Pawn 的死亡快照调用死亡入口，传入 `0` 以显示阵亡提示。正式命中、受伤、重生截止时间和保护数据待接入。当前模板 `OnDamaged(float LifePercent)` 仍只驱动生命条。后续涉及时间的正式状态由调用方按服务器通知、Pawn 和生命期管理。
+正式 Battle 控制器按当前回合、当前 Pawn、阵亡状态和服务器截止时间驱动死亡入口。无有效时间或时间归零时传入 `true, 0` 保留阵亡提示，接管存活 Pawn 后隐藏遮罩并恢复准星。正式命中、受伤与保护数据待接入。当前模板 `OnDamaged(float LifePercent)` 仍只驱动生命条。
 
-最小接入示例（待 F05/F06 实现，不代表当前已接线）：
+显示调用示例（命中与保护的权威数据仍待接入）：
 
 ```cpp
 // 在权威事件已确认且标识检查通过后，由拥有者客户端调用。
@@ -170,7 +170,7 @@ S1（F08-01）为正式对战新建 `ABattlePlayerController`（继承 `AProject
 - 复用同一控件类 `UBattleHUDWidget` 与 `Content/Script/Client/UI/BattleHUD.lua`。
 - **未迁移** `AShooterPlayerController::OnPawnDestroyed` 的模板重生逻辑；重生由 F06-04 统一调度。`BeginPlay` 也不再写入模板的比例式生命伪数据。
 - F05 武器状态已经接入：`ABattlePlayerController` 订阅当前 `ABattleCharacter` 的 `UBattleWeaponComponent`，驱动弹药和换弹 HUD。
-- F06-01 权威血量已接入正式路径。四个 F09-03 显示入口的权威事件调用方仍待接入，并由调用方过滤旧 RoundId／LifeId。
+- F06-01 权威血量已接入正式路径。F09-03 死亡入口已消费 F06-03 阵亡状态与 F06-04 截止时间。正式命中、受伤与保护数据由后续任务接入。
 
 | 2026-11-14 | 增加 F09-03 显示入口、Lua 短暂反馈、本地预览和 Pawn 生命周期清理 | 新增四个本地显示入口，无网络协议；正式事件调用方待 F05/F06 | UE 5.8.4 Editor Development 编译及 Lua 5.4.3 语法／流程检查通过；仓库检查仅因缺少 `luac5.4` 未通过；新增画面与双客户端权威联调待验证 |
 | 2026-11-15 | 修复模板角色死亡后未重生；说明关闭预览后恢复实际生命值 | F09-03 显示入口不变；模板重生改为死亡计时器显式调用 Controller，补充无队伍出生点的回退 | UE 5.8.4 Editor Development 编译通过；用户确认实际死亡后重新生成并恢复控制，日志出现 `Template respawn possessed`；新增反馈的完整预览仍待验证 |
@@ -209,3 +209,5 @@ F09-04 的本地菜单独立于 Battle HUD。打开或关闭时仍按原有规�
 2026-12-09 F06-03 接入当前 Pawn 的本地死亡通知，用于立即隐藏换弹进度，Pawn 解绑时移除订阅。世界正在卸载时跳过 HUD 创建，避免结束 PIE 时解除占有触发控件重建。HUD 对外更新入口和武器复制范围不变。[触发与验证](HealthAndRespawn.md#f06-03-拥有者死亡处理)
 
 2026-12-09 F06-03 复用同一死亡通知展示全屏遮罩、阵亡提示及准星切换。原显示入口签名不变，`RemainingSeconds=0` 为无倒计时的死亡提示。双客户端 PIE 脚本验证死亡面板可见且调试复活后收起，实际画面待人工验收。[触发与验证](HealthAndRespawn.md#f06-03-拥有者死亡处理)
+
+2026-12-10 F06-04 继续使用 `UpdateBattleHUDDeath(bool, float)` 和既有 Lua／UMG 渲染端点，显示接口签名不变。Pawn 解绑统一清除旧阵亡、弹药及换弹显示，新 Pawn 绑定后主动读取权威数据。复制、时序和验证见[生命与重生](HealthAndRespawn.md#f06-04-重生快照与新-pawn-接管)。
