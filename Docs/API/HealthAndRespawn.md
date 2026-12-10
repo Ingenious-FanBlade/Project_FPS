@@ -3,7 +3,7 @@
 ## 1. 模块职责与当前状态
 
 - 正式 Battle 路径已接入权威血量。服务器初始化并扣减生命，拥有当前角色的本地 `ABattlePlayerController` 读取权威血量并刷新 Battle HUD。服务器伤害入口和存活状态见[生命与伤害](HealthAndDamage.md)。
-- 后续任务包括伤害规则、受伤事件、正式死亡、重生与保护。
+- F06-04 客户端读取服务器重生截止时间，并在接管新 Pawn 后重新绑定 HUD。正式死亡事件、服务端重生调度及保护取消由对应任务接入。
 - 相关源码为 `Source/Project_FPS/Battle/BattleCharacter.h/.cpp`、`BattlePlayerController.h/.cpp` 与 `Source/Project_FPS/Variant_Shooter/UI/BattleHUDWidget.h/.cpp`。
 - 设计依据见[玩法设计第 5 节](../Design/01-gameplay.md#5-死亡与重生)、[客户端设计第 4 节](../Design/02-client.md#4-状态接收与界面)、[服务端设计第 2 节](../Design/03-server.md#2-状态归属)。
 
@@ -35,7 +35,7 @@
 
 - F06-02：服务端处理友军、保护和已死亡目标等伤害规则。
 - F06-03：服务端提交正式死亡事件，客户端显示死亡并协调 F04／F05 停止本地动作。F06-01 仅显示权威零血。
-- F06-04：服务端调度重生、Pawn 与 LifeId，客户端复用绑定流程接入新角色。
+- F06-04：客户端消费截止时间和新 Pawn。服务端负责重生调度、出生点、接管、LifeId 与装备初始化。
 - F06-05：服务端决定保护的生效与取消，客户端接收并显示结果。
 
 ## 5. 人工验收
@@ -70,3 +70,44 @@
 双客户端 PIE 脚本在 `Lvl_FirstPerson`／`BP_BattleGameMode` 正式开局后验证了死亡拦截 Lua 开火和换弹、换弹 Montage 与 HUD 状态结束、等待超过原换弹时长后弹药未转移、调试复活恢复开火和换弹，以及另一客户端继续开火。复测结束时未再触发 HUD 重建断言。UE 通用 PIE 测试将既有死亡日志的 `Error` 级别记录为失败，以上各项以场景断言为准。物理按键与连发中死亡、HUD 画面、移动和视角、新 Pawn 接管及真实致死一击仍待人工验收。
 
 2026-12-09 补充拥有者死亡提示、移动和视角门控以及第三人称倒地表现。现有复制字段、事件和 RPC 签名不变。UE 5.8.4 单文件编译、隔离副本 Editor 完整编译及仓库检查通过。双客户端 PIE 脚本确认死亡 HUD 可见、移动／观察／战斗入口禁用、对端第三人称网格切换倒地动画且对端控制正常；调试复活后 HUD、输入和对端动画蓝图都恢复。键鼠手感和最终画面待在可交互窗口验收。
+
+## F06-04 重生快照与新 Pawn 接管
+
+| 接口或字段 | 契约 |
+| --- | --- |
+| `ABattlePlayerController::SetRespawnSnapshot(int32 RoundId, ABattleCharacter* DeadPawn, double RespawnEndServerTime) -> bool` | 服务器 C++／蓝图在确认当前接管的 Pawn 死亡、当前阶段允许重生后调用。要求正数且等于当前的回合号、匹配的死亡 Pawn、有限且晚于当前服务器时钟的截止时间。成功覆盖快照并返回 `true`，拒绝返回 `false` 并保留现状。 |
+| `ABattlePlayerController::ClearRespawnSnapshot(int32 RoundId, ABattleCharacter* DeadPawn)` | 服务器 C++／蓝图在取消、阶段关闭、切局前或完成调度时清除。只清除同时匹配回合与 Pawn 的快照，重复清除无副作用。可在接管新 Pawn 后调用，建议在销毁旧 Pawn 前用原调度对象调用。 |
+| `FBattleRespawnSnapshot::RoundId` | `int32`，对应当前 `ABattleGameState` 公共回合号，空快照为 0。 |
+| `FBattleRespawnSnapshot::DeadPawn` | `ABattleCharacter` 的复制对象引用，空快照为 null。当前用回合号与 Pawn 对象区分生命期。 |
+| `FBattleRespawnSnapshot::RespawnEndServerTime` | `double`，与 `GetServerWorldTimeSeconds()` 同时基的绝对服务器秒数，空快照为 0。 |
+
+快照作为 Controller 属性以 `COND_OwnerOnly` 从服务器复制给拥有者，无新增 RPC，也不依赖按事件逐条送达。Listen Server 本地玩家直接刷新。服务端正式调度仍由服务端持有计时器，负责在到期时重新校验回合、阶段和死亡生命期，选出生点、生成并接管新 Pawn、分配 `LifeId`、初始化装备。未来接入 `LifeId` 时一并更新快照、调度校验与消费条件。
+
+客户端在快照、死亡状态、Pawn 绑定、阶段、回合或 GameState 更新后重新读当前状态。只有当前绑定的 Pawn 确认阵亡且与快照匹配，并处于 `InProgress` 时才显示正数剩余时间。显示约每 0.1 秒按服务器时钟刷新。截止时间缺失、到期、被清除或重生阶段关闭时停止倒计时，当前死亡 Pawn 保留「已阵亡」。建议保留死亡 Pawn 的接管关系到新 Pawn 就绪，解除占有或销毁后当前 HUD 解绑。
+
+`OnRep_Pawn` 和 `AcknowledgePossession` 进入同一个绑定流程。切换时移除旧生命、死亡、武器及销毁回调，停止本地重生与换弹计时器，清理 HUD 与积累的视角输入，再主动读取新 Pawn 权威生命和弹药。重复通知复用已有绑定。旧快照即使晚于新 Pawn 清除，也只会匹配旧 Pawn。移动、视角、开火与换弹继续使用现有阶段与菜单限制。切图与 Controller 结束时解除本地绑定并停止刷新，服务端无缝切图时清除留存快照。
+
+### 服务端最小调用
+
+变量 `Controller`、`GameState`、`DeadPawn` 取自服务器当前对局。服务器记录 `RoundId` 和 `DeadPawn` 供同一次调度的完成和取消路径使用。
+
+```cpp
+const int32 RoundId = GameState->GetRoundIdentity().RoundId;
+const double Deadline = GameState->GetServerWorldTimeSeconds() + 3.0;
+if (Controller->SetRespawnSnapshot(RoundId, DeadPawn, Deadline))
+{
+    // 在服务端记录本次调度并启动权威计时器。
+}
+```
+
+取消调度或完成新 Pawn 接管时，用调度记录中的回合号和旧 Pawn 清除快照。完成路径可在销毁旧 Pawn 前调用。
+
+```cpp
+Controller->ClearRespawnSnapshot(ScheduledRoundId, ScheduledDeadPawn);
+```
+
+### 验证记录
+
+2026-12-10 接入拥有者重生快照、HUD 倒计时与新 Pawn 清理。UE 5.8 Editor Development 编译、仓库检查和 4 项仓库检查器单测通过。正式服务端调度、`LifeId` 与出生点联调待完成。
+
+在隔离副本的 `Lvl_FirstPerson`／`BP_BattleGameMode` 中运行 2 名玩家、作为客户端运行的无渲染 PIE。场景断言通过。A 先阵亡再收到截止时间，B 继续开火。倒计时归零后 A 保持阵亡。两次接管不同 Pawn 后读取了各自的生命和弹药，重复接管通知与迟到的旧快照未覆盖新角色，换弹中死亡会终止旧进度。阶段关闭、回合变化、服务端清除和切图前回调均覆盖。移动与视角检查了本地输入门控，开火与换弹通过调试入口走服务端请求。物理键鼠、渲染画面、实际无缝切图以及正式服务端调度待联调。UE 通用地图自动化将既有角色阵亡的 Error 日志计为失败，以上结果来自独立的场景断言。

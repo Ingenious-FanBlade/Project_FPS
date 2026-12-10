@@ -16,6 +16,22 @@ class UBattleWeaponComponent;
 class UShooterBulletCounterUI;
 class UWorld;
 
+/** 拥有者可见的服务端重生调度快照。空快照的字段均为默认值。 */
+USTRUCT()
+struct FBattleRespawnSnapshot
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	int32 RoundId = 0;
+
+	UPROPERTY()
+	TObjectPtr<ABattleCharacter> DeadPawn = nullptr;
+
+	UPROPERTY()
+	double RespawnEndServerTime = 0.0;
+};
+
 /**
  * 正式对战玩家控制器（F08-01 的连接宿主）。
  *
@@ -48,6 +64,14 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Battle Menu")
 	void ConfirmLeaveBattle();
+
+	/** 服务器在当前 Pawn 确认死亡后发布重生截止时间，使用 GameState 的服务器秒。 */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Battle|Respawn")
+	bool SetRespawnSnapshot(int32 RoundId, ABattleCharacter* DeadPawn, double RespawnEndServerTime);
+
+	/** 服务器取消或完成指定回合和 Pawn 的调度，允许在接管新 Pawn 后调用。 */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Battle|Respawn")
+	void ClearRespawnSnapshot(int32 RoundId, ABattleCharacter* DeadPawn);
 
 public:
 
@@ -158,7 +182,9 @@ protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(EEndPlayReason::Type EndPlayReason) override;
 	virtual void PreClientTravel(const FString& PendingURL, ETravelType TravelType, bool bIsSeamlessTravel) override;
+	virtual void PostSeamlessTravel() override;
 	virtual void NotifyLoadedWorld(FName WorldPackageName, bool bFinalDest) override;
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	virtual void SetupInputComponent() override;
 	virtual void OnPossess(APawn* InPawn) override;
 	virtual void OnUnPossess() override;
@@ -193,7 +219,7 @@ protected:
 	/** 将当前正式 Battle Pawn 的生命和武器状态接入本地 HUD。 */
 	void RefreshPawnBinding();
 
-	/** 解除旧 Pawn 的生命与武器绑定，清除生命显示并停止换弹进度刷新。 */
+	/** 解除旧 Pawn 的绑定并清除生命、弹药、换弹与战斗反馈。 */
 	void UnbindFromBattlePawn();
 
 	/** 读取当前绑定角色的权威血量并刷新现有 HUD。 */
@@ -218,6 +244,17 @@ protected:
 
 private:
 	void OpenBattleMenu();
+
+	UPROPERTY(ReplicatedUsing = OnRep_RespawnSnapshot)
+	FBattleRespawnSnapshot RespawnSnapshot;
+
+	UFUNCTION()
+	void OnRep_RespawnSnapshot();
+
+	UFUNCTION()
+	void RefreshRespawnHUD();
+
+	FTimerHandle RespawnHUDTimer;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UBattleMenuWidget> BattleMenu;

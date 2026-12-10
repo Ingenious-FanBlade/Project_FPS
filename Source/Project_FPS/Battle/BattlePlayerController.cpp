@@ -5,6 +5,7 @@
 #include "Battle/BattleCharacter.h"
 #include "Battle/BattleGameMode.h"
 #include "Battle/BattleGameState.h"
+#include "Battle/BattlePlayerState.h"
 #include "Battle/BattleTypes.h"
 #include "Battle/Components/BattleWeaponComponent.h"
 #include "BattleHUDWidget.h"
@@ -15,6 +16,7 @@
 #include "GameFramework/PlayerInput.h"
 #include "GameFramework/GameStateBase.h"
 #include "InputMappingContext.h"
+#include "Net/UnrealNetwork.h"
 #include "Project_FPS.h"
 #include "ShooterBulletCounterUI.h"
 #include "TimerManager.h"
@@ -23,6 +25,55 @@
 ABattlePlayerController::ABattlePlayerController()
 {
 	BattleHUDClass = UBattleHUDWidget::StaticClass();
+}
+
+void ABattlePlayerController::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME_CONDITION(ABattlePlayerController, RespawnSnapshot, COND_OwnerOnly);
+}
+
+bool ABattlePlayerController::SetRespawnSnapshot(int32 RoundId, ABattleCharacter* DeadPawn, double RespawnEndServerTime)
+{
+	if (!HasAuthority() || !IsValid(DeadPawn) || DeadPawn != GetPawn() || !DeadPawn->IsBattleDead()
+		|| RoundId <= 0 || !FMath::IsFinite(RespawnEndServerTime))
+	{
+		return false;
+	}
+
+	const UWorld* World = GetWorld();
+	const ABattleGameMode* GameMode = World ? World->GetAuthGameMode<ABattleGameMode>() : nullptr;
+	const ABattleGameState* GameState = World ? World->GetGameState<ABattleGameState>() : nullptr;
+	if (!GameMode || !GameState || !GameMode->CanRespawn(GetPlayerState<ABattlePlayerState>())
+		|| RoundId != GameState->GetRoundIdentity().RoundId
+		|| RespawnEndServerTime <= GameState->GetServerWorldTimeSeconds())
+	{
+		return false;
+	}
+
+	RespawnSnapshot.RoundId = RoundId;
+	RespawnSnapshot.DeadPawn = DeadPawn;
+	RespawnSnapshot.RespawnEndServerTime = RespawnEndServerTime;
+	ForceNetUpdate();
+	RefreshRespawnHUD();
+	return true;
+}
+
+void ABattlePlayerController::ClearRespawnSnapshot(int32 RoundId, ABattleCharacter* DeadPawn)
+{
+	if (!HasAuthority() || RoundId <= 0 || RespawnSnapshot.RoundId != RoundId || RespawnSnapshot.DeadPawn != DeadPawn)
+	{
+		return;
+	}
+
+	RespawnSnapshot = {};
+	ForceNetUpdate();
+	RefreshRespawnHUD();
+}
+
+void ABattlePlayerController::OnRep_RespawnSnapshot()
+{
+	RefreshRespawnHUD();
 }
 
 bool ABattlePlayerController::IsMoveInputIgnored() const
@@ -55,8 +106,6 @@ void ABattlePlayerController::EndPlay(EEndPlayReason::Type EndPlayReason)
 	CloseBattleMenu();
 	UnbindMatchPhaseHUD();
 	UnbindFromBattlePawn();
-	ResetBattleHUDCombatFeedback();
-
 	if (IsValid(BattleHUD))
 	{
 		BattleHUD->RemoveFromParent();
@@ -76,7 +125,14 @@ void ABattlePlayerController::PreClientTravel(const FString& PendingURL, ETravel
 {
 	CloseBattleMenu();
 	UnbindMatchPhaseHUD();
+	UnbindFromBattlePawn();
 	Super::PreClientTravel(PendingURL, TravelType, bIsSeamlessTravel);
+}
+
+void ABattlePlayerController::PostSeamlessTravel()
+{
+	ClearRespawnSnapshot(RespawnSnapshot.RoundId, RespawnSnapshot.DeadPawn.Get());
+	Super::PostSeamlessTravel();
 }
 
 void ABattlePlayerController::NotifyLoadedWorld(FName WorldPackageName, bool bFinalDest)
@@ -85,6 +141,7 @@ void ABattlePlayerController::NotifyLoadedWorld(FName WorldPackageName, bool bFi
 	if (bFinalDest)
 	{
 		BindMatchPhaseHUD();
+		RefreshPawnBinding();
 	}
 }
 
@@ -97,9 +154,6 @@ void ABattlePlayerController::OnPossess(APawn* InPawn)
 void ABattlePlayerController::OnUnPossess()
 {
 	UnbindFromBattlePawn();
-	ResetBattleHUDCombatFeedback();
-	UpdateBattleHUDAmmo(0, 0);
-	UpdateBattleHUDReload(false, 0.0f);
 	Super::OnUnPossess();
 }
 
@@ -614,6 +668,7 @@ void ABattlePlayerController::BindMatchPhaseGameState(AGameStateBase* GameState)
 	if (ABattleGameState* PreviousGameState = MatchPhaseGameState.Get())
 	{
 		PreviousGameState->OnMatchPhaseChanged.RemoveDynamic(this, &ABattlePlayerController::HandleMatchPhaseChanged);
+		PreviousGameState->OnRoundIdentityChanged.RemoveDynamic(this, &ABattlePlayerController::RefreshRespawnHUD);
 	}
 
 	ABattleGameState* BattleGameState = Cast<ABattleGameState>(GameState);
@@ -621,6 +676,7 @@ void ABattlePlayerController::BindMatchPhaseGameState(AGameStateBase* GameState)
 	if (BattleGameState)
 	{
 		BattleGameState->OnMatchPhaseChanged.AddUniqueDynamic(this, &ABattlePlayerController::HandleMatchPhaseChanged);
+		BattleGameState->OnRoundIdentityChanged.AddUniqueDynamic(this, &ABattlePlayerController::RefreshRespawnHUD);
 	}
 	HandleMatchPhaseChanged(BattleGameState ? BattleGameState->GetMatchPhase() : EBattleMatchPhase::None);
 }
@@ -637,6 +693,40 @@ void ABattlePlayerController::HandleMatchPhaseChanged(EBattleMatchPhase NewPhase
 		}
 	}
 	RefreshMatchPhaseHUD();
+	RefreshRespawnHUD();
+}
+
+void ABattlePlayerController::RefreshRespawnHUD()
+{
+	if (!IsValid(BattleHUD))
+	{
+		return;
+	}
+
+	UWorld* World = MatchPhaseWorld.Get();
+	const ABattleCharacter* BattlePawn = BoundBattlePawn.Get();
+	const bool bIsDead = BattlePawn && BattlePawn == GetPawn() && BattlePawn->IsBattleDead();
+	const ABattleGameState* GameState = MatchPhaseGameState.Get();
+	double RemainingSeconds = 0.0;
+	if (bIsDead && GameState && GameState->GetMatchPhase() == EBattleMatchPhase::InProgress
+		&& RespawnSnapshot.DeadPawn == BattlePawn && RespawnSnapshot.RoundId == GameState->GetRoundIdentity().RoundId)
+	{
+		RemainingSeconds = FMath::Max(0.0, RespawnSnapshot.RespawnEndServerTime - GameState->GetServerWorldTimeSeconds());
+	}
+
+	if (World)
+	{
+		FTimerManager& TimerManager = World->GetTimerManager();
+		if (RemainingSeconds <= 0.0)
+		{
+			TimerManager.ClearTimer(RespawnHUDTimer);
+		}
+		else if (!TimerManager.TimerExists(RespawnHUDTimer))
+		{
+			TimerManager.SetTimer(RespawnHUDTimer, this, &ABattlePlayerController::RefreshRespawnHUD, 0.1f, true);
+		}
+	}
+	UpdateBattleHUDDeath(bIsDead, static_cast<float>(RemainingSeconds));
 }
 
 void ABattlePlayerController::RefreshMatchPhaseHUD()
@@ -674,7 +764,7 @@ void ABattlePlayerController::RefreshPawnBinding()
 	if (BoundBattlePawn.Get() != BattleCharacter || BoundWeaponComponent.Get() != WeaponComponent)
 	{
 		UnbindFromBattlePawn();
-		ResetBattleHUDCombatFeedback();
+		RotationInput = FRotator::ZeroRotator;
 
 		if (IsValid(BattleCharacter))
 		{
@@ -691,11 +781,10 @@ void ABattlePlayerController::RefreshPawnBinding()
 					{
 						RotationInput = FRotator::ZeroRotator;
 					}
-					UpdateBattleHUDDeath(bIsDead, 0.0f);
+					RefreshRespawnHUD();
 					HandleWeaponStateChanged();
 				}
 			});
-			UpdateBattleHUDDeath(BattleCharacter->IsBattleDead(), 0.0f);
 		}
 		if (IsValid(WeaponComponent))
 		{
@@ -707,6 +796,7 @@ void ABattlePlayerController::RefreshPawnBinding()
 	// RepNotify 可能早于 Controller 完成绑定，因此绑定后必须主动读取一次完整快照。
 	HandleCurrentHealthChanged();
 	HandleWeaponStateChanged();
+	RefreshRespawnHUD();
 }
 
 void ABattlePlayerController::UnbindFromBattlePawn()
@@ -729,7 +819,17 @@ void ABattlePlayerController::UnbindFromBattlePawn()
 
 	BoundWeaponComponent.Reset();
 	BoundBattlePawn.Reset();
-	HandleCurrentHealthChanged();
+	if (UWorld* World = MatchPhaseWorld.Get())
+	{
+		World->GetTimerManager().ClearTimer(RespawnHUDTimer);
+	}
+	if (IsValid(BattleHUD))
+	{
+		HandleCurrentHealthChanged();
+		UpdateBattleHUDAmmo(0, 0);
+		UpdateBattleHUDReload(false, 0.0f);
+		ResetBattleHUDCombatFeedback();
+	}
 }
 
 void ABattlePlayerController::HandleCurrentHealthChanged()
@@ -828,7 +928,4 @@ void ABattlePlayerController::HandleBoundPawnDestroyed(AActor* DestroyedActor)
 	}
 
 	UnbindFromBattlePawn();
-	ResetBattleHUDCombatFeedback();
-	UpdateBattleHUDAmmo(0, 0);
-	UpdateBattleHUDReload(false, 0.0f);
 }
