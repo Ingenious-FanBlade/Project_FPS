@@ -222,8 +222,11 @@ protected:
 	/** 解除旧 Pawn 的绑定并清除生命、弹药、换弹与战斗反馈。 */
 	void UnbindFromBattlePawn();
 
-	/** 读取当前绑定角色的权威血量并刷新现有 HUD。 */
+	/** 消费当前角色的权威血量变化通知。 */
 	void HandleCurrentHealthChanged();
+
+	/** 刷新血量和比较基线。主动读取快照时只更新显示。 */
+	void RefreshHealthHUD(bool bFromHealthNotification = false);
 
 	/** 从武器组件读取同一帧完整快照并刷新弹药与换弹显示。 */
 	void HandleWeaponStateChanged();
@@ -240,6 +243,7 @@ protected:
 
 	TWeakObjectPtr<ABattleCharacter> BoundBattlePawn;
 	TWeakObjectPtr<UBattleWeaponComponent> BoundWeaponComponent;
+	float LastObservedBattleHealth = -1.0f;
 	FTimerHandle ReloadHUDTimer;
 
 private:

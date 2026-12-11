@@ -630,7 +630,7 @@ void ABattlePlayerController::EnsureBattleHUD()
 	if (BattleHUD)
 	{
 		BattleHUD->AddToPlayerScreen(10);
-		HandleCurrentHealthChanged();
+		RefreshHealthHUD();
 	}
 	else
 	{
@@ -781,6 +781,10 @@ void ABattlePlayerController::RefreshPawnBinding()
 					{
 						RotationInput = FRotator::ZeroRotator;
 					}
+					else
+					{
+						ResetBattleHUDCombatFeedback();
+					}
 					RefreshRespawnHUD();
 					HandleWeaponStateChanged();
 				}
@@ -794,7 +798,7 @@ void ABattlePlayerController::RefreshPawnBinding()
 	}
 
 	// RepNotify 可能早于 Controller 完成绑定，因此绑定后必须主动读取一次完整快照。
-	HandleCurrentHealthChanged();
+	RefreshHealthHUD();
 	HandleWeaponStateChanged();
 	RefreshRespawnHUD();
 }
@@ -819,13 +823,14 @@ void ABattlePlayerController::UnbindFromBattlePawn()
 
 	BoundWeaponComponent.Reset();
 	BoundBattlePawn.Reset();
+	LastObservedBattleHealth = -1.0f;
 	if (UWorld* World = MatchPhaseWorld.Get())
 	{
 		World->GetTimerManager().ClearTimer(RespawnHUDTimer);
 	}
 	if (IsValid(BattleHUD))
 	{
-		HandleCurrentHealthChanged();
+		RefreshHealthHUD();
 		UpdateBattleHUDAmmo(0, 0);
 		UpdateBattleHUDReload(false, 0.0f);
 		ResetBattleHUDCombatFeedback();
@@ -834,19 +839,30 @@ void ABattlePlayerController::UnbindFromBattlePawn()
 
 void ABattlePlayerController::HandleCurrentHealthChanged()
 {
+	RefreshHealthHUD(true);
+}
+
+void ABattlePlayerController::RefreshHealthHUD(bool bFromHealthNotification)
+{
+	const ABattleCharacter* BattleCharacter = BoundBattlePawn.Get();
+	const bool bIsCurrentPawn = BattleCharacter && BattleCharacter == GetPawn();
+	const float CurrentHealth = bIsCurrentPawn ? BattleCharacter->GetCurrentHealth() : -1.0f;
+	const float MaxHealth = bIsCurrentPawn ? BattleCharacter->GetMaxHealth() : 0.0f;
+	const bool bHasHealthSnapshot = FMath::IsFinite(CurrentHealth) && CurrentHealth >= 0.0f
+		&& FMath::IsFinite(MaxHealth) && MaxHealth > 0.0f;
+	const bool bHealthDecreased = bFromHealthNotification && bHasHealthSnapshot
+		&& LastObservedBattleHealth > CurrentHealth;
+	LastObservedBattleHealth = bHasHealthSnapshot ? CurrentHealth : -1.0f;
+
 	if (!IsValid(BattleHUD))
 	{
 		return;
 	}
 
-	const ABattleCharacter* BattleCharacter = BoundBattlePawn.Get();
-	if (BattleCharacter && BattleCharacter == GetPawn() && BattleCharacter->GetCurrentHealth() >= 0.0f)
+	UpdateBattleHUDHealth(bHasHealthSnapshot ? CurrentHealth : 0.0f, bHasHealthSnapshot ? MaxHealth : 0.0f);
+	if (bHealthDecreased)
 	{
-		UpdateBattleHUDHealth(BattleCharacter->GetCurrentHealth(), BattleCharacter->GetMaxHealth());
-	}
-	else
-	{
-		UpdateBattleHUDHealth(0.0f, 0.0f);
+		UpdateBattleHUDDamageFeedback();
 	}
 }
 

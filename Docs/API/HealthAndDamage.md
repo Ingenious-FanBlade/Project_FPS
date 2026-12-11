@@ -23,7 +23,7 @@
   - 重生保护：`IsSpawnProtected()` 为真则拒绝。
 
 ### `IsSpawnProtected` / `BeginSpawnProtection` / `EndSpawnProtection`
-- **执行端**：`IsSpawnProtected` 两端可读；`Begin/End` 仅服务器。
+- **执行端**：`IsSpawnProtected` 两端可调用，只有服务器持有有效的截止时间；`Begin/End` 仅服务器。
 - **职责**：重生保护计时。`BeginSpawnProtection` 在角色出生（`BeginPlay` 权威分支）调用，时长取 `SpawnProtectionDuration`（默认 1.5 秒，玩法设计第 5 节）。`EndSpawnProtection` 供 F06-05 主动攻击取消时调用。
 - **状态**：`SpawnProtectionEndTime`（`double`，服务器时间戳）本期**不复制**；客户端 HUD 保护提示由 F06-05 决定复制方案。
 
@@ -53,3 +53,10 @@
 | 2026-12-03 | 将权威射线伤害提交给命中角色，并在服务器初始化 Battle 胶囊的射线响应。 | 伤害入口签名、服务器校验链和属性复制范围沿用原约定。 | UE 5.8.4 Editor 构建、仓库检查与双客户端 PIE 通过。四次有效命中 `C_1` 血量依次为 75、50、25、0。再次命中已死亡目标时无额外扣血。 |
 | 2026-12-03 | 合并 `ABattleCharacter` 重复的属性复制注册函数以修复 C2084 | 保留生命值、存活和冲刺状态的复制注册，对外契约不变。 | UE 5.8.4 Editor 构建通过，双客户端验证待执行。 |
 | 2026-12-03 | 接入角色血量通知与本地 HUD，新增最大血量只读入口和未初始化值。 | 伤害入口签名及属性复制范围保持原有约定。 | UE 5.8.4 Editor 构建与仓库检查通过，HUD 双客户端运行待验证。 |
+
+## 7. F09-03 拥有者反馈依赖
+
+2026-12-11 客户端复用现有权威血量通知显示红屏，伤害接口与复制范围不变。验证见[战斗 HUD](BattleHUD.md#11-f09-03-正式-battle-反馈)。
+
+- **逐次受伤通知（待分工确认）**。若需区分调试扣血或逐次呈现伤害，在 `ApplyDamageEntry` 完成规则校验并实际扣血（`PreviousHealth - CurrentHealth > 0`）处，向受击方拥有者发出一次通知，携带实际扣血值与用于去重的伤害序号，关联回合和受击 Pawn／LifeId。致死扣血同样通知。HUD 改为由确认事件触发红屏，血量快照继续负责生命条。
+- **保护快照（F06-05，待服务端）**。建议提供当前 Pawn 拥有者可读的服务器截止时间 `double SpawnProtectionEndTime`，单位为同步服务器世界秒，`0` 表示未保护或已清除。保护启用或修改时发布新截止时间，提前取消、阵亡和结算时发布清除值。自然到期由客户端时钟收起提示。若快照定义在 Controller 上，同时带当前 Pawn 身份和 `RoundId`，有 `LifeId` 后也应校验。提供变更通知以及绑定时可读的当前快照，避免保护更新先于 Pawn 绑定而丢失。主动攻击按服务端确认的时机解除保护，换 Pawn 时客户端立即丢弃旧快照。
