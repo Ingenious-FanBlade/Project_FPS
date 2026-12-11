@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Battle/BattleTypes.h"
 #include "Blueprint/UserWidget.h"
+#include "Engine/TimerHandle.h"
 #include "UnLuaInterface.h"
 #include "BattleHUDWidget.generated.h"
 
@@ -128,6 +129,9 @@ protected:
 
 private:
 	void BuildNativeLayout();
+	void StartCombatFeedbackTimer();
+	void TickCombatFeedback();
+	void StopCombatFeedbackTimer();
 
 	UPROPERTY(Transient)
 	TObjectPtr<UCanvasPanel> RootCanvas;
@@ -172,4 +176,6 @@ private:
 	TObjectPtr<UTextBlock> ProtectionText;
 
 	bool bDevelopmentPreviewEnabled = false;
+	FTimerHandle CombatFeedbackTimer;
+	double LastCombatFeedbackUpdateTime = 0.0;
 };

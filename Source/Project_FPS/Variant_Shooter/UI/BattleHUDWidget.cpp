@@ -13,6 +13,8 @@
 #include "Components/TextBlock.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
+#include "Engine/World.h"
+#include "TimerManager.h"
 
 #define LOCTEXT_NAMESPACE "BattleHUDWidget"
 
@@ -54,6 +56,7 @@ void UBattleHUDWidget::NativeOnInitialized()
 
 void UBattleHUDWidget::NativeDestruct()
 {
+	StopCombatFeedbackTimer();
 	BP_StopHUDFlow();
 	Super::NativeDestruct();
 }
@@ -61,7 +64,10 @@ void UBattleHUDWidget::NativeDestruct()
 void UBattleHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
-	BP_TickHUDFlow(InDeltaTime);
+	if (bDevelopmentPreviewEnabled)
+	{
+		BP_TickHUDFlow(InDeltaTime);
+	}
 }
 
 void UBattleHUDWidget::ReceiveHealthState(float CurrentHealth, float MaxHealth)
@@ -96,11 +102,54 @@ void UBattleHUDWidget::SetMatchPhaseDisplay(const FString& Prompt)
 void UBattleHUDWidget::ReceiveHitConfirmed()
 {
 	BP_ReceiveHitConfirmed();
+	StartCombatFeedbackTimer();
 }
 
 void UBattleHUDWidget::ReceiveDamageFeedback()
 {
 	BP_ReceiveDamageFeedback();
+	StartCombatFeedbackTimer();
+}
+
+void UBattleHUDWidget::StartCombatFeedbackTimer()
+{
+	UWorld* World = GetWorld();
+	if (!World || World->bIsTearingDown || bDevelopmentPreviewEnabled)
+	{
+		return;
+	}
+
+	FTimerManager& TimerManager = World->GetTimerManager();
+	if (!TimerManager.IsTimerActive(CombatFeedbackTimer))
+	{
+		LastCombatFeedbackUpdateTime = World->GetTimeSeconds();
+		TimerManager.SetTimer(CombatFeedbackTimer, this, &UBattleHUDWidget::TickCombatFeedback, 1.0f / 60.0f, true);
+	}
+}
+
+void UBattleHUDWidget::TickCombatFeedback()
+{
+	const UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	const double Now = World->GetTimeSeconds();
+	BP_TickHUDFlow(static_cast<float>(Now - LastCombatFeedbackUpdateTime));
+	LastCombatFeedbackUpdateTime = Now;
+	if ((!HitText || !HitText->IsVisible()) && (!DamageOverlay || !DamageOverlay->IsVisible()))
+	{
+		StopCombatFeedbackTimer();
+	}
+}
+
+void UBattleHUDWidget::StopCombatFeedbackTimer()
+{
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(CombatFeedbackTimer);
+	}
 }
 
 void UBattleHUDWidget::ReceiveDeathState(bool bIsDead, float RemainingSeconds)
@@ -115,11 +164,13 @@ void UBattleHUDWidget::ReceiveProtectionState(bool bProtected, float RemainingSe
 
 void UBattleHUDWidget::ResetCombatFeedback()
 {
+	StopCombatFeedbackTimer();
 	BP_ResetCombatFeedback();
 }
 
 void UBattleHUDWidget::SetDevelopmentPreviewEnabled(bool bEnabled)
 {
+	StopCombatFeedbackTimer();
 	bDevelopmentPreviewEnabled = bEnabled;
 	BP_SetDevelopmentPreviewEnabled(bEnabled);
 }

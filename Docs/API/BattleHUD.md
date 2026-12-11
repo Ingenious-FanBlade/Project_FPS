@@ -7,7 +7,7 @@
 - 调用方：模板路径使用本地 `AShooterPlayerController`；正式 Battle 路径使用 `ABattlePlayerController`（见第 8 节），由武器与角色权威血量接线调用公开更新函数。
 - 执行端：拥有本地玩家的客户端；Dedicated Server 不创建控件。
 - 权威归属：本模块没有玩法权威，不扣血、不消耗弹药、不决定换弹开始或完成，也不发送 RPC。
-- 当前实现：F09-03 原生控件、Lua 显示流程和本地预览已加入；正式 Battle 路径已接入 F05 拥有者可见的弹匣、备用弹药、换弹状态和服务器开始时间，以及 F06-01 权威血量。F06-04 已接入拥有者重生截止时间。命中确认、受伤事件和重生保护数据仍待接入。
+- 当前实现：F09-03 原生控件、Lua 显示流程和本地预览已加入。正式 Battle 路径已接入 F05 弹药与换弹状态、F06-01 权威血量与红屏、F06-03 阵亡状态及 F06-04 拥有者重生截止时间。命中确认和重生保护数据仍待接入。
 - F09-02 的等待与开局提示已接入正式 Battle 路径，用户已确认功能测试通过。
 - 设计依据：[客户端设计](../Design/02-client.md)、[玩法设计](../Design/01-gameplay.md)。
 
@@ -69,11 +69,11 @@ PlayerController->UpdateBattleHUDReload(bReloading, ReloadProgress);
 | 入口 | 输入及含义 | 调用约束 |
 | --- | --- | --- |
 | `UpdateBattleHUDHitConfirmed()` | 无 | 仅在 F05 的服务器确认命中事件经过调用方去重后触发；重复调用会重启本地 0.35 秒标记 |
-| `UpdateBattleHUDDamageFeedback()` | 无 | 仅在 F06 的权威受伤事件经过调用方去重后触发；重复调用会重启本地 0.6 秒红色提示 |
+| `UpdateBattleHUDDamageFeedback()` | 无 | 正式 Battle 在当前 Pawn 的有效权威血量下降时触发；重复调用会重启本地 0.6 秒红色提示 |
 | `UpdateBattleHUDDeath(bIsDead, RemainingSeconds)` | `bool` 死亡状态；`float` 剩余秒数，`0` 可用于只提示阵亡 | `true` 显示屏幕遮罩和中央「已阵亡」，隐藏准星；只有正数剩余时间才显示倒计时；`false` 隐藏提示并恢复准星 |
 | `UpdateBattleHUDProtection(bProtected, RemainingSeconds)` | `bool` 保护状态；`float` 距服务器确认保护结束时刻的剩余秒数，非负、有限 | 调用方从服务器时间和截止时刻计算并持续刷新；`false` 隐藏提示；显示层不自行决定保护取消 |
 
-正式 Battle 控制器按当前回合、当前 Pawn、阵亡状态和服务器截止时间驱动死亡入口。无有效时间或时间归零时传入 `true, 0` 保留阵亡提示，接管存活 Pawn 后隐藏遮罩并恢复准星。正式命中、受伤与保护数据待接入。当前模板 `OnDamaged(float LifePercent)` 仍只驱动生命条。
+正式 Battle 控制器按当前回合、当前 Pawn、阵亡状态和服务器截止时间驱动死亡入口。无有效时间或时间归零时传入 `true, 0` 保留阵亡提示，接管存活 Pawn 后隐藏遮罩并恢复准星。受伤红屏已消费当前 Pawn 的权威血量下降。正式命中与保护数据仍缺拥有者接口，见第 11 节。当前模板 `OnDamaged(float LifePercent)` 仍只驱动生命条。
 
 显示调用示例（命中与保护的权威数据仍待接入）：
 
@@ -170,7 +170,7 @@ S1（F08-01）为正式对战新建 `ABattlePlayerController`（继承 `AProject
 - 复用同一控件类 `UBattleHUDWidget` 与 `Content/Script/Client/UI/BattleHUD.lua`。
 - **未迁移** `AShooterPlayerController::OnPawnDestroyed` 的模板重生逻辑；重生由 F06-04 统一调度。`BeginPlay` 也不再写入模板的比例式生命伪数据。
 - F05 武器状态已经接入：`ABattlePlayerController` 订阅当前 `ABattleCharacter` 的 `UBattleWeaponComponent`，驱动弹药和换弹 HUD。
-- F06-01 权威血量已接入正式路径。F09-03 死亡入口已消费 F06-03 阵亡状态与 F06-04 截止时间。正式命中、受伤与保护数据由后续任务接入。
+- F06-01 权威血量已接入生命条与红屏。F09-03 死亡入口已消费 F06-03 阵亡状态与 F06-04 截止时间。正式命中与保护提示等待拥有者数据。
 
 | 2026-11-14 | 增加 F09-03 显示入口、Lua 短暂反馈、本地预览和 Pawn 生命周期清理 | 新增四个本地显示入口，无网络协议；正式事件调用方待 F05/F06 | UE 5.8.4 Editor Development 编译及 Lua 5.4.3 语法／流程检查通过；仓库检查仅因缺少 `luac5.4` 未通过；新增画面与双客户端权威联调待验证 |
 | 2026-11-15 | 修复模板角色死亡后未重生；说明关闭预览后恢复实际生命值 | F09-03 显示入口不变；模板重生改为死亡计时器显式调用 Controller，补充无队伍出生点的回退 | UE 5.8.4 Editor Development 编译通过；用户确认实际死亡后重新生成并恢复控制，日志出现 `Template respawn possessed`；新增反馈的完整预览仍待验证 |
@@ -211,3 +211,31 @@ F09-04 的本地菜单独立于 Battle HUD。打开或关闭时仍按原有规�
 2026-12-09 F06-03 复用同一死亡通知展示全屏遮罩、阵亡提示及准星切换。原显示入口签名不变，`RemainingSeconds=0` 为无倒计时的死亡提示。双客户端 PIE 脚本验证死亡面板可见且调试复活后收起，实际画面待人工验收。[触发与验证](HealthAndRespawn.md#f06-03-拥有者死亡处理)
 
 2026-12-10 F06-04 继续使用 `UpdateBattleHUDDeath(bool, float)` 和既有 Lua／UMG 渲染端点，显示接口签名不变。Pawn 解绑统一清除旧阵亡、弹药及换弹显示，新 Pawn 绑定后主动读取权威数据。复制、时序和验证见[生命与重生](HealthAndRespawn.md#f06-04-重生快照与新-pawn-接管)。
+
+## 11. F09-03 正式 Battle 反馈
+
+2026-12-11 在 `ABattlePlayerController` 接入受伤红屏，对外契约不变。沿用本地 HUD、原有 F06 复制及 `UpdateBattleHUDDamageFeedback()`。
+
+- 本地控制器订阅当前 `ABattleCharacter::OnCurrentHealthChanged`。仅当当前 Pawn 收到通知且有效血量比上一份有效快照低时触发红屏，含归零的一次下降。默认 0.6 秒，重复下降会刷新时长。首次有效快照、主动读取、血量不变及回升均只更新显示和比较基线。
+- `UBattleHUDWidget` 在正式命中或红屏显示期间通过本地世界计时器推进既有 Lua 显示流程，因此短暂反馈在界面没有绘制时也会按时结束。两项效果收起、重置反馈、切换预览或销毁控件时停止计时器。开发预览仍由控件的 `NativeTick` 驱动。
+- 换 Pawn、解绑、销毁时清理基线、原有委托及短暂反馈。接管新 Pawn 时先读新血量与武器状态。原地调试复活清理旧反馈。死亡倒计时仍以 F06-04 的有效快照和同步服务器时间为准。
+- 血量复制是状态同步，合并到同一快照的多次扣血只产生一次红屏。PIE 调试强制归零也会沿同一血量通知触发红屏。逐次伤害事件的扩展方案见[生命与伤害](HealthAndDamage.md#7-f09-03-拥有者反馈依赖)。
+
+| 依赖 | 当前缺口与接入点 |
+| --- | --- |
+| F05-04 权威命中 | `FBattleShotResult` 只在服务器传给 F06，`Multicast_FireEffect` 在判伤前广播开火。徐乐瑶提供实际扣血后的确认，欧阳兆鸿在开枪方拥有者端接收，按回合、开枪 Pawn／LifeId、`ShotId` 验证与去重后调用 `UpdateBattleHUDHitConfirmed()`。致死扣血同样确认。详见[武器系统](WeaponSystem.md#86-反馈) |
+| F06-05 重生保护 | 服务器已有保护判定和内部截止时间，拥有者尚收不到。接口建议见[生命与伤害](HealthAndDamage.md#7-f09-03-拥有者反馈依赖)。接入后读取当前 Pawn 的权威快照，用 `AGameStateBase::GetServerWorldTimeSeconds()` 计算正剩余秒数。提示显示期间以 0.1 秒本地计时器刷新 `UpdateBattleHUDProtection(true, RemainingSeconds)`。到期、提前取消、死亡、结算、换 Pawn 或解绑时停止刷新并传入 `false, 0` |
+
+### 本次验证
+
+- UE 5.8 `Project_FPSEditor Win64 Development` 的 UHT、编译与链接完成。因环境限制无法使用 UBT 的 UBA 执行器，导出构建动作后逐项执行成功。仓库检查通过，覆盖 102 个文本文件及 3 个 Lua 脚本，另通过 4 项仓库检查器单测。
+- `Lvl_FirstPerson` 隔离双客户端 PIE 使用服务器测试驱动调用现有 F06 伤害入口。4 项 F09-03 断言通过，覆盖首次同步、双向受击方隔离及红屏到期。17 项 F06-04 回归断言通过，覆盖致死后的倒计时、到零后等待接管、两次换 Pawn、旧快照隔离及清理。
+- UE 自动化总结果为 `Fail`，自动化将现有死亡路径的 3 条 `LogTemp Error` 日志计为失败。上述断言日志全部通过。正式射击画面、友军与保护拒绝、开枪方命中确认、保护同步及正式服务端重生调度仍待相应验收。
+
+### 双客户端验收
+
+1. 在 UE 打开 `Lvl_FirstPerson`，确认世界设置使用 `BP_BattleGameMode`。PIE 设为两名玩家、作为客户端运行。关闭 HUD 预览，等待进入 `InProgress`，确认 A、B 分属红蓝队。等待出生保护结束。
+2. A 单发命中 B，确认 B 血量下降、短暂红屏，A 无红屏。换 B 打 A，检查对称行为。命中确认接口接入后，每次有效扣血只在开枪方显示命中标记。
+3. 让 A 射向空处和墙面，观察两端反馈。友军拒绝使用同队配置另测，保护拒绝在新 Pawn 的保护窗口内测。结合服务器日志确认原因是 `FriendlyFire` 或 `SpawnProtected`，并检查受击方血量与两端反馈均无变化。
+4. 造成致死伤害，确认受击方显示零血、阵亡提示。服务器设置 F06-04 截止时间后显示倒计时，到零仍保持阵亡，直到接管新的 Pawn。确认新 Pawn 首次血量、弹药和准星恢复，旧红屏及倒计时不残留。正式服务端调度缺失时可按[重生快照验收](HealthAndRespawn.md#f06-04-重生快照与新-pawn-接管)临时驱动重生。命中确认接入后补验致死一发。
+5. 保护复制接入后，检查只有新 Pawn 拥有者看到保护提示，分别验证自然到期、主动攻击提前解除和换 Pawn 清理。
