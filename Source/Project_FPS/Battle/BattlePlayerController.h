@@ -9,6 +9,7 @@
 
 class ABattleCharacter;
 class ABattleGameState;
+class ABattlePlayerState;
 class AGameStateBase;
 class UBattleHUDWidget;
 class UBattleMenuWidget;
@@ -189,6 +190,9 @@ protected:
 	virtual void OnPossess(APawn* InPawn) override;
 	virtual void OnUnPossess() override;
 	virtual void OnRep_Pawn() override;
+	virtual void OnRep_PlayerState() override;
+	virtual void InitPlayerState() override;
+	virtual void CleanupPlayerState() override;
 	virtual void AcknowledgePossession(APawn* P) override;
 
 	/**
@@ -249,6 +253,10 @@ protected:
 private:
 	void OpenBattleMenu();
 
+	void BindTeamPlayerState(ABattlePlayerState* NewPlayerState);
+	void RefreshTeamHUD();
+	TWeakObjectPtr<ABattlePlayerState> BoundTeamPlayerState;
+
 	UPROPERTY(ReplicatedUsing = OnRep_RespawnSnapshot)
 	FBattleRespawnSnapshot RespawnSnapshot;
 
@@ -259,6 +267,7 @@ private:
 	void RefreshRespawnHUD();
 
 	FTimerHandle RespawnHUDTimer;
+	TWeakObjectPtr<ABattleCharacter> PreviousRoundDeadPawn;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UBattleMenuWidget> BattleMenu;
@@ -273,8 +282,12 @@ private:
 	UFUNCTION()
 	void HandleMatchPhaseChanged(EBattleMatchPhase NewPhase);
 
+	UFUNCTION()
+	void HandleRoundIdentityChanged();
+
 	TWeakObjectPtr<UWorld> MatchPhaseWorld;
 	TWeakObjectPtr<ABattleGameState> MatchPhaseGameState;
+	int32 LastHUDRoundId = 0;
 	FDelegateHandle GameStateSetHandle;
 	FTimerHandle MatchCountdownHUDTimer;
 };

@@ -12,17 +12,18 @@ ABattlePlayerState::ABattlePlayerState()
 void ABattlePlayerState::SetTeam(EBattleTeamId InTeamId)
 {
 	// 只有服务器可以提交队伍。
-	if (!HasAuthority())
+	if (!HasAuthority() || TeamId == InTeamId)
 	{
 		return;
 	}
 
 	TeamId = InTeamId;
+	OnTeamChanged.Broadcast();
 }
 
 void ABattlePlayerState::OnRep_TeamId()
 {
-	// 客户端：队伍到达。当前没有内建订阅方，S3／F09 读取 GetTeam() 刷新识别表现。
+	OnTeamChanged.Broadcast();
 }
 
 void ABattlePlayerState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const

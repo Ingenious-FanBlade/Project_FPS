@@ -37,6 +37,7 @@ function M:BP_StopHUDFlow()
     self.DamageSeconds = 0.0
     self.MatchPhasePrompt = nil
     self:SetMatchPhaseDisplay("")
+    self:SetTeamDisplay(UE.EBattleTeamId.None)
 end
 
 function M:BP_ReceiveHealthState(current_health, max_health)
@@ -84,6 +85,10 @@ function M:BP_ReceiveMatchPhase(phase, remaining_seconds)
     end
 end
 
+function M:BP_ReceiveTeamState(team)
+    self:SetTeamDisplay(team)
+end
+
 function M:BP_ReceiveHitConfirmed()
     if self.PreviewEnabled then
         return
@@ -121,6 +126,8 @@ function M:BP_ReceiveProtectionState(is_protected, remaining_seconds)
 end
 
 function M:BP_ResetCombatFeedback()
+    self.FormalReloading = false
+    self.FormalReloadProgress = 0.0
     self.FormalDead = false
     self.FormalRespawnSeconds = 0.0
     self.FormalProtected = false
@@ -129,6 +136,7 @@ function M:BP_ResetCombatFeedback()
     self.DamageSeconds = 0.0
 
     if not self.PreviewEnabled then
+        self:SetReloadDisplay(false, 0.0)
         self:SetHitDisplay(false)
         self:SetDamageDisplay(0.0)
         self:SetDeathDisplay(false, 0.0)
