@@ -39,6 +39,7 @@ public:
 	void ReceiveReloadState(bool bIsReloading, float NormalizedProgress);
 
 	void ReceiveMatchPhase(EBattleMatchPhase Phase, int32 RemainingSeconds);
+	void ReceiveTeamState(EBattleTeamId Team);
 
 	/** Pass confirmed, presentation-only combat feedback into Lua. */
 	void ReceiveHitConfirmed();
@@ -67,6 +68,9 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category="Battle HUD|Display")
 	void SetMatchPhaseDisplay(const FString& Prompt);
+
+	UFUNCTION(BlueprintCallable, Category="Battle HUD|Display")
+	void SetTeamDisplay(EBattleTeamId Team);
 
 	UFUNCTION(BlueprintCallable, Category="Battle HUD|Display")
 	void SetHitDisplay(bool bVisible);
@@ -105,6 +109,9 @@ protected:
 
 	UFUNCTION(BlueprintImplementableEvent, Category="Battle HUD|Flow")
 	void BP_ReceiveMatchPhase(EBattleMatchPhase Phase, int32 RemainingSeconds);
+
+	UFUNCTION(BlueprintImplementableEvent, Category="Battle HUD|Flow")
+	void BP_ReceiveTeamState(EBattleTeamId Team);
 
 	UFUNCTION(BlueprintImplementableEvent, Category="Battle HUD|Flow")
 	void BP_ReceiveHitConfirmed();
@@ -156,6 +163,9 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UTextBlock> MatchPhaseText;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> TeamText;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UBorder> DamageOverlay;

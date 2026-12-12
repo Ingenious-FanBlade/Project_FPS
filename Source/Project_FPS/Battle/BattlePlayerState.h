@@ -7,6 +7,8 @@
 #include "BattleTypes.h"
 #include "BattlePlayerState.generated.h"
 
+DECLARE_MULTICAST_DELEGATE(FBattleTeamChanged);
+
 /**
  * 玩家公共状态（F08-01）。保存并复制队伍、击杀与死亡计数。
  *
@@ -46,6 +48,9 @@ public:
 
 	/** 服务器提交队伍编号。执行端：仅服务器；M2 分队流程调用。 */
 	void SetTeam(EBattleTeamId InTeamId);
+
+	/** Change notification on the authority and each client that receives TeamId. */
+	FBattleTeamChanged OnTeamChanged;
 
 protected:
 

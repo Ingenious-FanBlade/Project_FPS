@@ -163,6 +163,30 @@ void ABattlePlayerController::OnRep_Pawn()
 	RefreshPawnBinding();
 }
 
+void ABattlePlayerController::OnRep_PlayerState()
+{
+	Super::OnRep_PlayerState();
+	if (MatchPhaseWorld.IsValid())
+	{
+		BindTeamPlayerState(GetPlayerState<ABattlePlayerState>());
+	}
+}
+
+void ABattlePlayerController::InitPlayerState()
+{
+	Super::InitPlayerState();
+	if (MatchPhaseWorld.IsValid())
+	{
+		BindTeamPlayerState(GetPlayerState<ABattlePlayerState>());
+	}
+}
+
+void ABattlePlayerController::CleanupPlayerState()
+{
+	BindTeamPlayerState(nullptr);
+	Super::CleanupPlayerState();
+}
+
 void ABattlePlayerController::AcknowledgePossession(APawn* P)
 {
 	Super::AcknowledgePossession(P);
@@ -648,6 +672,7 @@ void ABattlePlayerController::BindMatchPhaseHUD()
 
 	UnbindMatchPhaseHUD();
 	MatchPhaseWorld = World;
+	BindTeamPlayerState(GetPlayerState<ABattlePlayerState>());
 	GameStateSetHandle = World->GameStateSetEvent.AddUObject(this, &ABattlePlayerController::BindMatchPhaseGameState);
 	BindMatchPhaseGameState(World->GetGameState());
 }
@@ -660,23 +685,60 @@ void ABattlePlayerController::UnbindMatchPhaseHUD()
 	}
 	GameStateSetHandle.Reset();
 	BindMatchPhaseGameState(nullptr);
+	BindTeamPlayerState(nullptr);
 	MatchPhaseWorld.Reset();
+}
+
+void ABattlePlayerController::BindTeamPlayerState(ABattlePlayerState* NewPlayerState)
+{
+	if (BoundTeamPlayerState.Get() != NewPlayerState)
+	{
+		if (ABattlePlayerState* PreviousPlayerState = BoundTeamPlayerState.Get())
+		{
+			PreviousPlayerState->OnTeamChanged.RemoveAll(this);
+		}
+		BoundTeamPlayerState = NewPlayerState;
+		if (NewPlayerState)
+		{
+			NewPlayerState->OnTeamChanged.AddUObject(this, &ABattlePlayerController::RefreshTeamHUD);
+		}
+	}
+	RefreshTeamHUD();
+}
+
+void ABattlePlayerController::RefreshTeamHUD()
+{
+	if (IsValid(BattleHUD))
+	{
+		const ABattlePlayerState* TeamPlayerState = BoundTeamPlayerState.Get();
+		const EBattleTeamId Team = TeamPlayerState && TeamPlayerState == GetPlayerState<ABattlePlayerState>()
+			? TeamPlayerState->GetTeam() : EBattleTeamId::None;
+		BattleHUD->ReceiveTeamState(Team);
+	}
 }
 
 void ABattlePlayerController::BindMatchPhaseGameState(AGameStateBase* GameState)
 {
+	ABattleGameState* BattleGameState = Cast<ABattleGameState>(GameState);
+	if (BattleGameState && MatchPhaseGameState.Get() == BattleGameState)
+	{
+		return;
+	}
+
 	if (ABattleGameState* PreviousGameState = MatchPhaseGameState.Get())
 	{
 		PreviousGameState->OnMatchPhaseChanged.RemoveDynamic(this, &ABattlePlayerController::HandleMatchPhaseChanged);
-		PreviousGameState->OnRoundIdentityChanged.RemoveDynamic(this, &ABattlePlayerController::RefreshRespawnHUD);
+		PreviousGameState->OnRoundIdentityChanged.RemoveDynamic(this, &ABattlePlayerController::HandleRoundIdentityChanged);
 	}
 
-	ABattleGameState* BattleGameState = Cast<ABattleGameState>(GameState);
 	MatchPhaseGameState = BattleGameState;
+	LastHUDRoundId = 0;
+	PreviousRoundDeadPawn.Reset();
 	if (BattleGameState)
 	{
 		BattleGameState->OnMatchPhaseChanged.AddUniqueDynamic(this, &ABattlePlayerController::HandleMatchPhaseChanged);
-		BattleGameState->OnRoundIdentityChanged.AddUniqueDynamic(this, &ABattlePlayerController::RefreshRespawnHUD);
+		BattleGameState->OnRoundIdentityChanged.AddUniqueDynamic(this, &ABattlePlayerController::HandleRoundIdentityChanged);
+		HandleRoundIdentityChanged();
 	}
 	HandleMatchPhaseChanged(BattleGameState ? BattleGameState->GetMatchPhase() : EBattleMatchPhase::None);
 }
@@ -696,6 +758,39 @@ void ABattlePlayerController::HandleMatchPhaseChanged(EBattleMatchPhase NewPhase
 	RefreshRespawnHUD();
 }
 
+void ABattlePlayerController::HandleRoundIdentityChanged()
+{
+	const ABattleGameState* GameState = MatchPhaseGameState.Get();
+	const int32 RoundId = GameState ? GameState->GetRoundIdentity().RoundId : 0;
+	if (RoundId <= 0 || RoundId == LastHUDRoundId)
+	{
+		return;
+	}
+
+	const bool bNewRound = LastHUDRoundId > 0;
+	LastHUDRoundId = RoundId;
+	if (bNewRound)
+	{
+		ABattleCharacter* BattlePawn = GetPawn<ABattleCharacter>();
+		PreviousRoundDeadPawn = BattlePawn && BattlePawn->IsBattleDead() ? BattlePawn : nullptr;
+		if (UWorld* World = MatchPhaseWorld.Get())
+		{
+			FTimerManager& TimerManager = World->GetTimerManager();
+			TimerManager.ClearTimer(ReloadHUDTimer);
+			TimerManager.ClearTimer(RespawnHUDTimer);
+		}
+		ResetBattleHUDCombatFeedback();
+		RefreshMatchPhaseHUD();
+		BindTeamPlayerState(GetPlayerState<ABattlePlayerState>());
+		RefreshPawnBinding();
+		return;
+	}
+
+	// The identity can arrive after the current Pawn and its weapon state.
+	RefreshRespawnHUD();
+	RefreshReloadHUD();
+}
+
 void ABattlePlayerController::RefreshRespawnHUD()
 {
 	if (!IsValid(BattleHUD))
@@ -704,12 +799,19 @@ void ABattlePlayerController::RefreshRespawnHUD()
 	}
 
 	UWorld* World = MatchPhaseWorld.Get();
-	const ABattleCharacter* BattlePawn = BoundBattlePawn.Get();
+	ABattleCharacter* BattlePawn = BoundBattlePawn.Get();
 	const bool bIsDead = BattlePawn && BattlePawn == GetPawn() && BattlePawn->IsBattleDead();
 	const ABattleGameState* GameState = MatchPhaseGameState.Get();
+	if (!bIsDead && BattlePawn && PreviousRoundDeadPawn.Get() == BattlePawn)
+	{
+		PreviousRoundDeadPawn.Reset();
+	}
+
 	double RemainingSeconds = 0.0;
-	if (bIsDead && GameState && GameState->GetMatchPhase() == EBattleMatchPhase::InProgress
-		&& RespawnSnapshot.DeadPawn == BattlePawn && RespawnSnapshot.RoundId == GameState->GetRoundIdentity().RoundId)
+	const bool bHasCurrentSchedule = bIsDead && GameState && GameState->GetMatchPhase() == EBattleMatchPhase::InProgress
+		&& RespawnSnapshot.DeadPawn == BattlePawn && GameState->GetRoundIdentity().IsValid()
+		&& RespawnSnapshot.RoundId == GameState->GetRoundIdentity().RoundId;
+	if (bHasCurrentSchedule)
 	{
 		RemainingSeconds = FMath::Max(0.0, RespawnSnapshot.RespawnEndServerTime - GameState->GetServerWorldTimeSeconds());
 	}
@@ -726,7 +828,8 @@ void ABattlePlayerController::RefreshRespawnHUD()
 			TimerManager.SetTimer(RespawnHUDTimer, this, &ABattlePlayerController::RefreshRespawnHUD, 0.1f, true);
 		}
 	}
-	UpdateBattleHUDDeath(bIsDead, static_cast<float>(RemainingSeconds));
+	const bool bShowDeath = bIsDead && (PreviousRoundDeadPawn.Get() != BattlePawn || bHasCurrentSchedule);
+	UpdateBattleHUDDeath(bShowDeath, static_cast<float>(RemainingSeconds));
 }
 
 void ABattlePlayerController::RefreshMatchPhaseHUD()
@@ -832,7 +935,6 @@ void ABattlePlayerController::UnbindFromBattlePawn()
 	{
 		RefreshHealthHUD();
 		UpdateBattleHUDAmmo(0, 0);
-		UpdateBattleHUDReload(false, 0.0f);
 		ResetBattleHUDCombatFeedback();
 	}
 }
@@ -879,23 +981,7 @@ void ABattlePlayerController::HandleWeaponStateChanged()
 
 	UpdateBattleHUDAmmo(WeaponComponent->GetMagazineAmmo(), WeaponComponent->GetReserveAmmo());
 
-	UWorld* World = GetWorld();
-	if (BattleCharacter->IsBattleDead() || !WeaponComponent->IsReloading() || !World)
-	{
-		if (World)
-		{
-			World->GetTimerManager().ClearTimer(ReloadHUDTimer);
-		}
-		UpdateBattleHUDReload(false, 0.0f);
-		return;
-	}
-
 	RefreshReloadHUD();
-	if (!World->GetTimerManager().IsTimerActive(ReloadHUDTimer))
-	{
-		World->GetTimerManager().SetTimer(
-			ReloadHUDTimer, this, &ABattlePlayerController::RefreshReloadHUD, 0.05f, true);
-	}
 }
 
 void ABattlePlayerController::RefreshReloadHUD()
@@ -903,8 +989,12 @@ void ABattlePlayerController::RefreshReloadHUD()
 	UBattleWeaponComponent* WeaponComponent = BoundWeaponComponent.Get();
 	ABattleCharacter* BattleCharacter = BoundBattlePawn.Get();
 	UWorld* World = GetWorld();
+	const ABattleGameState* RoundGameState = MatchPhaseGameState.Get();
+	const double ReloadStart = WeaponComponent ? WeaponComponent->GetReloadStartServerTime() : 0.0;
+	const bool bFromPreviousRound = RoundGameState && RoundGameState->GetRoundIdentity().IsValid()
+		&& ReloadStart < RoundGameState->GetRoundIdentity().ServerStartTime;
 	if (!IsValid(WeaponComponent) || !IsValid(BattleCharacter) || BattleCharacter != GetPawn()
-		|| BattleCharacter->IsBattleDead() || !World || !WeaponComponent->IsReloading())
+		|| BattleCharacter->IsBattleDead() || !World || !WeaponComponent->IsReloading() || bFromPreviousRound)
 	{
 		if (World)
 		{
@@ -912,6 +1002,12 @@ void ABattlePlayerController::RefreshReloadHUD()
 		}
 		UpdateBattleHUDReload(false, 0.0f);
 		return;
+	}
+
+	FTimerManager& TimerManager = World->GetTimerManager();
+	if (!TimerManager.TimerExists(ReloadHUDTimer))
+	{
+		TimerManager.SetTimer(ReloadHUDTimer, this, &ABattlePlayerController::RefreshReloadHUD, 0.05f, true);
 	}
 
 	const float ReloadDuration = BattleCharacter->GetWeaponReloadDuration();
@@ -923,7 +1019,7 @@ void ABattlePlayerController::RefreshReloadHUD()
 	}
 
 	const double ServerNow = static_cast<double>(GameState->GetServerWorldTimeSeconds());
-	const double Elapsed = FMath::Max(0.0, ServerNow - WeaponComponent->GetReloadStartServerTime());
+	const double Elapsed = FMath::Max(0.0, ServerNow - ReloadStart);
 	const float Progress = FMath::Clamp(static_cast<float>(Elapsed / ReloadDuration), 0.0f, 1.0f);
 	UpdateBattleHUDReload(true, Progress);
 }

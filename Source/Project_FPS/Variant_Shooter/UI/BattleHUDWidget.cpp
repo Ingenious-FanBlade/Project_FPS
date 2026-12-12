@@ -90,6 +90,39 @@ void UBattleHUDWidget::ReceiveMatchPhase(EBattleMatchPhase Phase, int32 Remainin
 	BP_ReceiveMatchPhase(Phase, RemainingSeconds);
 }
 
+void UBattleHUDWidget::ReceiveTeamState(EBattleTeamId Team)
+{
+	BP_ReceiveTeamState(Team);
+}
+
+void UBattleHUDWidget::SetTeamDisplay(EBattleTeamId Team)
+{
+	UPanelWidget* TeamPanel = TeamText ? TeamText->GetParent() : nullptr;
+	if (!TeamPanel)
+	{
+		return;
+	}
+
+	switch (Team)
+	{
+	case EBattleTeamId::Red:
+		TeamText->SetText(LOCTEXT("LocalTeamRed", "红队"));
+		TeamText->SetColorAndOpacity(FSlateColor(FLinearColor(1.0f, 0.48f, 0.46f)));
+		break;
+	case EBattleTeamId::Blue:
+		TeamText->SetText(LOCTEXT("LocalTeamBlue", "蓝队"));
+		TeamText->SetColorAndOpacity(FSlateColor(FLinearColor(0.47f, 0.74f, 1.0f)));
+		break;
+	default:
+		TeamText->SetText(FText::GetEmpty());
+		TeamText->SetVisibility(ESlateVisibility::Collapsed);
+		TeamPanel->SetVisibility(ESlateVisibility::Collapsed);
+		return;
+	}
+	TeamText->SetVisibility(ESlateVisibility::HitTestInvisible);
+	TeamPanel->SetVisibility(ESlateVisibility::HitTestInvisible);
+}
+
 void UBattleHUDWidget::SetMatchPhaseDisplay(const FString& Prompt)
 {
 	if (MatchPhasePanel && MatchPhaseText)
@@ -419,6 +452,16 @@ void UBattleHUDWidget::BuildNativeLayout()
 	MatchPhaseText->SetJustification(ETextJustify::Center);
 	MatchPhasePanel->SetContent(MatchPhaseText);
 	MatchPhasePanel->SetVisibility(ESlateVisibility::Collapsed);
+
+	UBorder* TeamPanel = MakePanel(WidgetTree, TEXT("TeamPanel"));
+	TeamPanel->SetBrushColor(FLinearColor(0.015f, 0.025f, 0.04f, 0.94f));
+	TeamPanel->SetPadding(FMargin(18.0f, 8.0f));
+	TeamText = MakeText(WidgetTree, TEXT("TeamText"), FText::GetEmpty(), 34);
+	TeamPanel->SetContent(TeamText);
+	UCanvasPanelSlot* TeamSlot = RootCanvas->AddChildToCanvas(TeamPanel);
+	TeamSlot->SetPosition(FVector2D(32.0f, 32.0f));
+	TeamSlot->SetAutoSize(true);
+	SetTeamDisplay(EBattleTeamId::None);
 
 	ProtectionPanel = MakePanel(WidgetTree, TEXT("ProtectionPanel"));
 	UCanvasPanelSlot* ProtectionSlot = RootCanvas->AddChildToCanvas(ProtectionPanel);
