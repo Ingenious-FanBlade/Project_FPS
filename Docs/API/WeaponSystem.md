@@ -21,7 +21,7 @@
 - `Source/Project_FPS/Battle/Components/BattleWeaponComponent.h/.cpp`
 - `Source/Project_FPS/Battle/BattleCharacter.h/.cpp`
 - [`Content/Script/Client/Characters/BP_BattleCharacter.lua`](../../Content/Script/Client/Characters/BP_BattleCharacter.lua)
-- 复用的模板武器：`Source/Project_FPS/Variant_Shooter/Weapons/ShooterWeapon.h/.cpp`（未修改）
+- 复用的模板武器：`Source/Project_FPS/Variant_Shooter/Weapons/ShooterWeapon.h/.cpp`
 
 配套模块：[比赛状态](MatchState.md)、[玩家公共状态](PlayerState.md)、[基础战斗 HUD](BattleHUD.md)。
 
@@ -109,13 +109,15 @@
 | 2 | `ABattleCharacter::BeginPlay` | 仅服务器 | `HasAuthority()` | 调用 `EquipFromDefinition()` |
 | 3 | `EquipFromDefinition` | 仅服务器 | `WeaponDefinition` 非空且 `IsEquippable()`；当前无武器 | 同步加载 `WeaponClass`，调用 `AddWeaponClass` |
 | 4 | `AddWeaponClass` | 仅服务器 | 非权威调用直接返回并记录警告 | 停用旧武器，`SpawnActor`（Owner/Instigator = 角色，`AlwaysSpawn`），记录到组件并 `ActivateWeapon` |
-| 5 | `AShooterWeapon::BeginPlay`（引擎内） | 生成端 | — | 模板解析 `WeaponOwner` 并回调 `AttachWeaponMeshes(this)` |
-| 6 | `AttachWeaponMeshes` | 生成端 | 武器有效 | 武器 Actor 挂到组件，第一／第三人称网格挂到角色网格插槽 |
+| 5 | `AShooterWeapon::BeginPlay`／`OnRep_Owner`（引擎内） | 服务器、收到武器的客户端 | `Owner` 有效且实现 `IShooterWeaponHolder` | 解析持有者、绑定销毁事件并回调 `AttachWeaponMeshes(this)`。同一持有者只初始化一次 |
+| 6 | `AttachWeaponMeshes` | 服务器、收到武器的客户端 | 武器和持有者有效 | 武器 Actor 挂到组件，第一／第三人称网格挂到角色网格插槽 |
 | 7 | `OnWeaponActivated` | 生成端 | 武器与组件有效 | 服务器按 `MagazineSize`／`InitialReserveAmmo` 调用 `InitializeAmmo` 并复位换弹状态 |
 | 8 | 属性复制 | 引擎 | 角色复制到客户端 | 拥有者客户端获得弹药与换弹状态，RepNotify 广播 `OnWeaponStateChanged` |
 | 9 | HUD 绑定 | 拥有者客户端 | `ABattlePlayerController` 已取得 Battle Pawn | 绑定组件通知并立即读取一次完整快照；Pawn 切换或销毁时解绑 |
 
 **关键时序说明**：`SpawnActor` 会同步执行武器 `BeginPlay`，因此在 `AddWeaponClass` 内部，`AttachWeaponMeshes` 已先于 `SetCurrentWeapon` 执行；武器引用统一由 `AddWeaponClass` 与 `OnWeaponActivated` 提交，`AttachWeaponMeshes` 不做记录。
+
+客户端的武器可能先进入 `BeginPlay`，随后才取得引擎复制的 `Owner`。持有者缺失时推迟绑定和挂接，等 `OnRep_Owner` 收到有效持有者后补做。模板弹匣只在 `BeginPlay` 初始化。持有者变化或武器离开关卡时，解除旧持有者的销毁绑定并清理连发计时器。持有者销毁时，武器随之销毁。
 
 **重生配合**：`BeginPlay` 触发意味着 F06-04 销毁并重建角色后会自动重新装备并重置弹药，无需额外调用。
 
@@ -526,6 +528,7 @@ M1／S3 阶段规则由 C++ 实现。Lua 规则接入点（开火、换弹、伤
 
 | 日期 | 变更 | 接口影响 | 验证状态 |
 | --- | --- | --- | --- |
+| 2026-12-18 | 修复远端客户端入局时，复制武器先于持有者就绪导致的空指针访问。持有者到达后补做模型挂接和销毁事件绑定 | 对外契约不变，沿用引擎 `Owner` 复制及原有权威弹药、RPC 和武器蓝图接口 | Editor Development 构建及仓库检查通过。本机双进程 NullRHI 模式下，`open` 加入 `Lvl_FirstPerson`，服务端记录 `Join succeeded`，客户端在入局后 12 秒内未崩溃。双机热点、武器画面及重生待验证 |
 | 2026-11-15 | 新建 F05-01：数据资产、武器组件、角色复制开启、出生装备与权威弹药初始化 | 新增 `UBattleWeaponDefinition`、`UBattleWeaponComponent`；`ABattleCharacter` 新增 `WeaponDefinition`／`WeaponComponent`／`EquipFromDefinition`；无 RPC | C++ 编译与仓库文本检查待执行；双端装备与弹药复制待验证 |
 | 2026-11-15 | 新增 F05-03 权威开火：`Server_Fire` 不可靠 RPC、13 项校验链、权威扣弹、`Multicast_FireEffect` 占位、`PerformAuthoritativeShot` 空实现、`BattleTestFire` 调试命令 | 新增 `Server_Fire`／`Multicast_FireEffect`／`Server_Fire_Validate`；`ConsumeAmmo`／`RecordAcceptedShot`／`ResetFireState`；`ClientLifeId` 参数已固定但暂不校验 | C++ 编译与仓库文本检查待执行；限流、去重、扣弹待 `BattleTestFire` 验证 |
 | 2026-12-03 | 将伤害提交给命中角色，服务器 Battle 胶囊阻挡 Visibility | `Victim` 的类型收窄为 `TObjectPtr<ABattleCharacter>`，RPC 签名及校验链沿用原约定 | UE 5.8.4 Editor 构建及双客户端 PIE 通过，运行结果见[生命与伤害](HealthAndDamage.md#6-变更记录) |

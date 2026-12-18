@@ -40,26 +40,66 @@ void AShooterWeapon::BeginPlay()
 {
 	Super::BeginPlay();
 
-	// subscribe to the owner's destroyed delegate
-	GetOwner()->OnDestroyed.AddDynamic(this, &AShooterWeapon::OnOwnerDestroyed);
-
-	// cast the weapon owner
-	WeaponOwner = Cast<IShooterWeaponHolder>(GetOwner());
-	PawnOwner = Cast<APawn>(GetOwner());
-
 	// fill the first ammo clip
 	CurrentBullets = MagazineSize;
+	InitializeWeaponOwner();
+}
 
-	// attach the meshes to the owner
+void AShooterWeapon::OnRep_Owner()
+{
+	Super::OnRep_Owner();
+
+	if (HasActorBegunPlay())
+	{
+		InitializeWeaponOwner();
+	}
+}
+
+void AShooterWeapon::InitializeWeaponOwner()
+{
+	AActor* OwnerActor = GetOwner();
+	if (IsValid(OwnerActor) && OwnerActor == BoundOwner.Get())
+	{
+		return;
+	}
+
+	ClearWeaponOwner();
+
+	// Remote weapons can begin play before their replicated owner is resolved.
+	if (!IsValid(OwnerActor))
+	{
+		return;
+	}
+
+	WeaponOwner = Cast<IShooterWeaponHolder>(OwnerActor);
+	if (!WeaponOwner)
+	{
+		return;
+	}
+
+	BoundOwner = OwnerActor;
+	PawnOwner = Cast<APawn>(OwnerActor);
+	OwnerActor->OnDestroyed.AddDynamic(this, &AShooterWeapon::OnOwnerDestroyed);
 	WeaponOwner->AttachWeaponMeshes(this);
+}
+
+void AShooterWeapon::ClearWeaponOwner()
+{
+	if (AActor* PreviousOwner = BoundOwner.Get())
+	{
+		PreviousOwner->OnDestroyed.RemoveDynamic(this, &AShooterWeapon::OnOwnerDestroyed);
+	}
+
+	BoundOwner.Reset();
+	WeaponOwner = nullptr;
+	PawnOwner = nullptr;
+	StopFiring();
 }
 
 void AShooterWeapon::EndPlay(EEndPlayReason::Type EndPlayReason)
 {
+	ClearWeaponOwner();
 	Super::EndPlay(EndPlayReason);
-
-	// clear the refire timer
-	GetWorld()->GetTimerManager().ClearTimer(RefireTimer);
 }
 
 void AShooterWeapon::OnOwnerDestroyed(AActor* DestroyedActor)
@@ -77,7 +117,10 @@ void AShooterWeapon::ActivateWeapon(const FName& OwnerTag)
 	SetActorHiddenInGame(false);
 
 	// notify the owner
-	WeaponOwner->OnWeaponActivated(this);
+	if (BoundOwner.IsValid())
+	{
+		WeaponOwner->OnWeaponActivated(this);
+	}
 }
 
 void AShooterWeapon::DeactivateWeapon()
@@ -89,11 +132,19 @@ void AShooterWeapon::DeactivateWeapon()
 	SetActorHiddenInGame(true);
 
 	// notify the owner
-	WeaponOwner->OnWeaponDeactivated(this);
+	if (BoundOwner.IsValid())
+	{
+		WeaponOwner->OnWeaponDeactivated(this);
+	}
 }
 
 void AShooterWeapon::StartFiring()
 {
+	if (!BoundOwner.IsValid())
+	{
+		return;
+	}
+
 	// raise the firing flag
 	bIsFiring = true;
 
@@ -129,7 +180,7 @@ void AShooterWeapon::StopFiring()
 void AShooterWeapon::Fire()
 {
 	// ensure the player still wants to fire. They may have let go of the trigger
-	if (!bIsFiring)
+	if (!bIsFiring || !BoundOwner.IsValid())
 	{
 		return;
 	}
@@ -141,7 +192,10 @@ void AShooterWeapon::Fire()
 	TimeOfLastShot = GetWorld()->GetTimeSeconds();
 
 	// make noise so the AI perception system can hear us
-	MakeNoise(ShotLoudness, PawnOwner, PawnOwner->GetActorLocation(), ShotNoiseRange, NoiseOwnerTag);
+	if (IsValid(PawnOwner))
+	{
+		MakeNoise(ShotLoudness, PawnOwner, PawnOwner->GetActorLocation(), ShotNoiseRange, NoiseOwnerTag);
+	}
 
 	// are we full auto?
 	if (bFullAuto)
@@ -159,7 +213,10 @@ void AShooterWeapon::Fire()
 void AShooterWeapon::FireCooldownExpired()
 {
 	// notify the owner
-	WeaponOwner->OnSemiWeaponRefire();
+	if (BoundOwner.IsValid())
+	{
+		WeaponOwner->OnSemiWeaponRefire();
+	}
 }
 
 void AShooterWeapon::FireProjectile(const FVector& TargetLocation)

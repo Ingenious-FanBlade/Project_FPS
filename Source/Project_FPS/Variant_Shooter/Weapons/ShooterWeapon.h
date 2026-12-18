@@ -36,7 +36,7 @@ class PROJECT_FPS_API AShooterWeapon : public AActor
 protected:
 
 	/** Cast pointer to the weapon owner */
-	IShooterWeaponHolder* WeaponOwner;
+	IShooterWeaponHolder* WeaponOwner = nullptr;
 
 	/** Type of projectiles this weapon will shoot */
 	UPROPERTY(EditAnywhere, Category="Ammo")
@@ -119,6 +119,9 @@ protected:
 	/** Gameplay initialization */
 	virtual void BeginPlay() override;
 
+	/** Resolves the holder when the replicated Owner becomes available. */
+	virtual void OnRep_Owner() override;
+
 	/** Gameplay Cleanup */
 	virtual void EndPlay(EEndPlayReason::Type EndPlayReason) override;
 
@@ -177,4 +180,11 @@ public:
 
 	/** Returns the current bullet count */
 	int32 GetBulletCount() const { return CurrentBullets; }
+
+private:
+
+	void InitializeWeaponOwner();
+	void ClearWeaponOwner();
+
+	TWeakObjectPtr<AActor> BoundOwner;
 };
