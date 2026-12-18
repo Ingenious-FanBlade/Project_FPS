@@ -50,13 +50,13 @@ void ABattleGameMode::PostLogin(APlayerController* NewPlayer)
 {
 	Super::PostLogin(NewPlayer);
 
-#if WITH_EDITOR
+	// 直连／Listen Server 联调：PIE 与独立进程（-listen／打包）都按红蓝交替自动分队。
+	// 仅在允许直连自动开局时生效；M3 由匹配名单与 F03 入场流程替代。
 	const UWorld* MatchWorld = GetWorld();
 	const ABattleGameState* BattleState = GetBattleGameState();
 	ABattlePlayerState* JoiningPlayer = NewPlayer ? NewPlayer->GetPlayerState<ABattlePlayerState>() : nullptr;
-	if (bAllowDirectConnectAutoStart && MatchWorld && MatchWorld->WorldType == EWorldType::PIE
-		&& BattleState && JoiningPlayer && !JoiningPlayer->IsOnlyASpectator()
-		&& JoiningPlayer->GetTeam() == EBattleTeamId::None)
+	if (bAllowDirectConnectAutoStart && MatchWorld && BattleState && JoiningPlayer
+		&& !JoiningPlayer->IsOnlyASpectator() && JoiningPlayer->GetTeam() == EBattleTeamId::None)
 	{
 		int32 RedCount = 0;
 		int32 BlueCount = 0;
@@ -72,10 +72,10 @@ void ABattleGameMode::PostLogin(APlayerController* NewPlayer)
 
 		const EBattleTeamId Team = RedCount <= BlueCount ? EBattleTeamId::Red : EBattleTeamId::Blue;
 		JoiningPlayer->SetTeam(Team);
-		UE_LOG(LogProject_FPS, Display, TEXT("PIE Battle team: PlayerId=%d Team=%s"),
-			JoiningPlayer->GetPlayerId(), Team == EBattleTeamId::Red ? TEXT("Red") : TEXT("Blue"));
+		UE_LOG(LogProject_FPS, Display, TEXT("Direct-connect team: PlayerId=%d Team=%s WorldType=%d"),
+			JoiningPlayer->GetPlayerId(), Team == EBattleTeamId::Red ? TEXT("Red") : TEXT("Blue"),
+			static_cast<int32>(MatchWorld->WorldType));
 	}
-#endif
 
 	// M1 直连联调：Waiting 阶段凑够配置人数后自动进入倒计时。
 	// M3 起由 F03 的入场就绪与名单替代此路径。
@@ -91,6 +91,41 @@ void ABattleGameMode::PostLogin(APlayerController* NewPlayer)
 				CountdownTimer, this, &ABattleGameMode::OnCountdownFinished, StartCountdownSeconds, false);
 		}
 	}
+}
+
+void ABattleGameMode::Logout(AController* Exiting)
+{
+	// 最小退出清理：记录退出信息，并清理该玩家角色残留的换弹/移动状态。
+	// 角色自身 EndPlay 会停止换弹计时器并取消换弹；这里补充日志与安全兜底。
+	const ABattleGameState* BattleState = GetBattleGameState();
+
+	FString PlayerName = TEXT("<unknown>");
+	if (Exiting)
+	{
+		if (const APlayerState* PlayerState = Exiting->GetPlayerState<APlayerState>())
+		{
+			PlayerName = PlayerState->GetPlayerName();
+		}
+	}
+
+	const int32 RemainingPlayers = BattleState ? BattleState->PlayerArray.Num() : 0;
+
+	if (ABattlePlayerController* BattleController = Cast<ABattlePlayerController>(Exiting))
+	{
+		if (APawn* Pawn = BattleController->GetPawn())
+		{
+			if (ABattleCharacter* BattleCharacter = Cast<ABattleCharacter>(Pawn))
+			{
+				BattleCharacter->InterruptReload(TEXT("Logout"));
+			}
+		}
+	}
+
+	UE_LOG(LogProject_FPS, Log, TEXT("Battle player logout: Player=%s RemainingPlayers=%d Phase=%s"),
+		*PlayerName, RemainingPlayers,
+		BattleState ? *StaticEnum<EBattleMatchPhase>()->GetNameStringByValue(static_cast<int64>(BattleState->GetMatchPhase())) : TEXT("?"));
+
+	Super::Logout(Exiting);
 }
 
 void ABattleGameMode::OnCountdownFinished()

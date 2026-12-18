@@ -94,6 +94,9 @@ protected:
 	/** 玩家进入：M1 直连模式下推进阶段骨架。 */
 	virtual void PostLogin(APlayerController* NewPlayer) override;
 
+	/** 玩家离开：记录退出并清理该玩家角色相关状态（最小实现）。AGameModeBase 的退出钩子是 Logout。 */
+	virtual void Logout(AController* Exiting) override;
+
 	/** 返回 Battle GameState，未就绪时为 nullptr。 */
 	ABattleGameState* GetBattleGameState() const;
 
