@@ -112,6 +112,7 @@ void ABattleGameMode::Logout(AController* Exiting)
 
 	if (ABattlePlayerController* BattleController = Cast<ABattlePlayerController>(Exiting))
 	{
+		CancelRespawnSchedule(BattleController, TEXT("Logout"));
 		if (APawn* Pawn = BattleController->GetPawn())
 		{
 			if (ABattleCharacter* BattleCharacter = Cast<ABattleCharacter>(Pawn))
@@ -265,6 +266,7 @@ void ABattleGameMode::AdvanceRoundId()
 
 bool ABattleGameMode::ForceAdvanceRound()
 {
+	CancelAllRespawnSchedules(TEXT("ForceAdvanceRound"));
 	// 调试入口：仅服务器可推进回合。
 	if (!HasAuthority())
 	{
@@ -301,6 +303,11 @@ void ABattleGameMode::SetMatchPhase(EBattleMatchPhase NewPhase, double PhaseDura
 		UE_LOG(LogProject_FPS, Warning, TEXT("ABattleGameMode::SetMatchPhase: GameState not ready."));
 		return;
 	}
+	// F06-04：离开 InProgress 时取消所有未完成的重生调度与快照
+	if (NewPhase != EBattleMatchPhase::InProgress)
+	{
+		CancelAllRespawnSchedules(TEXT("PhaseExit"));
+	}
 
 	const double EndTime = (PhaseDurationSeconds > 0.0)
 		? GetServerTimeSeconds() + PhaseDurationSeconds
@@ -313,4 +320,147 @@ double ABattleGameMode::GetServerTimeSeconds() const
 {
 	const UWorld* World = GetWorld();
 	return World ? static_cast<double>(World->GetTimeSeconds()) : 0.0;
+}
+
+void ABattleGameMode::NotifyCharacterDied(ABattleCharacter* DeadCharacter)
+{
+	if (!HasAuthority() || !IsValid(DeadCharacter))
+	{
+		return;
+	}
+
+	ABattlePlayerController* Controller = Cast<ABattlePlayerController>(DeadCharacter->GetController());
+	ABattleGameState* BattleGameState = GetBattleGameState();
+	if (!Controller || !BattleGameState)
+	{
+		return;
+	}
+
+	const int32 RoundId = BattleGameState->GetRoundIdentity().RoundId;
+	if (RoundId <= 0)
+	{
+		return;
+	}
+
+	// 关键：用 GameState 的服务器世界秒，与 SetRespawnSnapshot 校验同基
+	const double Deadline = BattleGameState->GetServerWorldTimeSeconds() + static_cast<double>(RespawnDelaySeconds);
+	if (!Controller->SetRespawnSnapshot(RoundId, DeadCharacter, Deadline))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[F06] NotifyCharacterDied: SetRespawnSnapshot failed for %s."),
+			*GetNameSafe(DeadCharacter));
+		return;
+	}
+
+	FRespawnSchedule& Schedule = RespawnSchedules.FindOrAdd(Controller);
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(Schedule.Timer);
+	}
+	Schedule.Controller = Controller;
+	Schedule.DeadPawn = DeadCharacter;
+	Schedule.RoundId = RoundId;
+	Schedule.NextLifeIndex = DeadCharacter->GetLifeId().LifeIndex + 1;
+
+	TWeakObjectPtr<ABattlePlayerController> WeakController(Controller);
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().SetTimer(
+			Schedule.Timer,
+			FTimerDelegate::CreateUObject(this, &ABattleGameMode::OnRespawnTimer, WeakController, RoundId),
+			RespawnDelaySeconds, false);
+	}
+}
+
+void ABattleGameMode::OnRespawnTimer(TWeakObjectPtr<ABattlePlayerController> ControllerPtr, int32 RoundId)
+{
+	ABattlePlayerController* Controller = ControllerPtr.Get();
+	ABattleGameState* BattleGameState = GetBattleGameState();
+	if (!HasAuthority() || !Controller || !BattleGameState)
+	{
+		CancelRespawnSchedule(Controller, TEXT("Invalid"));
+		return;
+	}
+
+	FRespawnSchedule* Schedule = RespawnSchedules.Find(Controller);
+	if (!Schedule)
+	{
+		return;
+	}
+
+	ABattleCharacter* DeadPawn = Schedule->DeadPawn.Get();
+	ABattlePlayerState* PlayerState = Controller->GetPlayerState<ABattlePlayerState>();
+	const bool bStillValid = BattleGameState->GetRoundIdentity().RoundId == RoundId
+		&& CanRespawn(PlayerState)
+		&& IsValid(DeadPawn)
+		&& DeadPawn->GetController() == Controller
+		&& DeadPawn->IsBattleDead();
+
+	if (!bStillValid)
+	{
+		Controller->ClearRespawnSnapshot(RoundId, DeadPawn);
+		RespawnSchedules.Remove(Controller);
+		return;
+	}
+
+	const int32 NextLifeIndex = Schedule->NextLifeIndex;
+
+	// 1. 清快照（必须在 Destroy 旧 Pawn 前，用旧 Pawn 匹配）
+	Controller->ClearRespawnSnapshot(RoundId, DeadPawn);
+
+	// 2. 解绑并销毁旧 Pawn
+	Controller->UnPossess();
+	if (IsValid(DeadPawn))
+	{
+		DeadPawn->Destroy();
+	}
+
+	// 3. 生成新 Pawn 并接管（默认 PlayerStart）
+	RestartPlayer(Controller);
+
+	// 4. 设置新生命期
+	if (ABattleCharacter* NewPawn = Controller->GetPawn<ABattleCharacter>())
+	{
+		FBattleLifeId NewLife;
+		NewLife.RoundId = RoundId;
+		NewLife.LifeIndex = NextLifeIndex;
+		NewPawn->SetLifeId(NewLife);
+	}
+
+	RespawnSchedules.Remove(Controller);
+}
+
+void ABattleGameMode::CancelRespawnSchedule(ABattlePlayerController* Controller, const TCHAR* Reason)
+{
+	if (!Controller)
+	{
+		return;
+	}
+
+	if (FRespawnSchedule* Schedule = RespawnSchedules.Find(Controller))
+	{
+		if (UWorld* World = GetWorld())
+		{
+			World->GetTimerManager().ClearTimer(Schedule->Timer);
+		}
+		Controller->ClearRespawnSnapshot(Schedule->RoundId, Schedule->DeadPawn.Get());
+		RespawnSchedules.Remove(Controller);
+		UE_LOG(LogTemp, Log, TEXT("[F06] Respawn cancelled (%s)."), Reason);
+	}
+}
+
+void ABattleGameMode::CancelAllRespawnSchedules(const TCHAR* Reason)
+{
+	for (auto It = RespawnSchedules.CreateIterator(); It; ++It)
+	{
+		if (UWorld* World = GetWorld())
+		{
+			World->GetTimerManager().ClearTimer(It.Value().Timer);
+		}
+		if (ABattlePlayerController* Controller = It.Key().Get())
+		{
+			Controller->ClearRespawnSnapshot(It.Value().RoundId, It.Value().DeadPawn.Get());
+		}
+		It.RemoveCurrent();
+	}
+	UE_LOG(LogTemp, Log, TEXT("[F06] All respawn schedules cancelled (%s)."), Reason);
 }

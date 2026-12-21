@@ -111,8 +111,22 @@ void ABattleCharacter::BeginPlay()
 		// F06-01: 权威生命期状态初始化
 		CurrentHealth = MaxHealth;
 		bIsAlive = true;
+
+		// F06-04：初始化本生命期标识（首次出生 LifeIndex=1；重生后由 GameMode 覆盖）
+		LifeId = FBattleLifeId();
+		if (const ABattleGameState* BattleGameState = GetWorld() ? GetWorld()->GetGameState<ABattleGameState>() : nullptr)
+		{
+			LifeId.RoundId = BattleGameState->GetRoundIdentity().RoundId;
+		}
+		LifeId.LifeIndex = 1;
+
 		// F06-02: 记录重生保护起点（玩法设计第 5 节：出生后 1.5 秒保护）
 		BeginSpawnProtection();
+
+		// F06-03：确保首次出生/重建时死亡守卫与致死来源为初始态
+		bDeathEventBroadcasted = false;
+		LastKiller = nullptr;
+		LastDamageSource = NAME_None;
 
 		// 合并队友新增：通知 UI 初始血量
 		OnCurrentHealthChanged.Broadcast();
@@ -126,6 +140,9 @@ void ABattleCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out
 	// F06 生命
 	DOREPLIFETIME(ABattleCharacter, CurrentHealth);
 	DOREPLIFETIME(ABattleCharacter, bIsAlive);
+
+	// F06-04 生命期
+	DOREPLIFETIME(ABattleCharacter, LifeId);
 
 	// F04 冲刺
 	DOREPLIFETIME(ABattleCharacter, bIsSprinting);
@@ -183,6 +200,18 @@ void ABattleCharacter::ApplyDamageEntry(const FBattleShotResult& ShotResult)
 			*GetName(), *Decision.RejectReason);
 		return;
 	}
+
+	// F06-04：拒绝旧生命期的伤害结果（0 兼容旧调用）
+	if (ShotResult.VictimLifeId != 0 && ShotResult.VictimLifeId != LifeId.LifeIndex)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[F06] %s rejected stale-life damage (shot life %d, current %d)."),
+			*GetName(), ShotResult.VictimLifeId, LifeId.LifeIndex);
+		return;
+	}
+
+	// F06-03：记录致死来源（仅记录通过规则的有效伤害，不污染被拦截的伤害）
+	LastKiller = Cast<ABattleCharacter>(ShotResult.Shooter);
+	LastDamageSource = ShotResult.DamageSource;
 
 	// 4. 权威扣血
 	const float PreviousHealth = CurrentHealth;
@@ -288,13 +317,86 @@ void ABattleCharacter::EndSpawnProtection(const FString& Reason)
 
 void ABattleCharacter::HandleDeath()
 {
-	// TODO(F06-03): 停止角色能力、记录致死来源、广播死亡事件给 F08。由 F06 负责人接手实现。
-	UE_LOG(LogTemp, Error, TEXT("[F06] %s has died."), *GetName());
+	// 1. 防重入：按生命期只产生一次有效死亡事件
+	if (bDeathEventBroadcasted)
+	{
+		return;
+	}
+	bDeathEventBroadcasted = true;
 
-	// F05-05：死亡后必须立即中断换弹，避免计时器在死亡期间继续跑并填弹。
-	// 该项由 F05 侧主动补上，F06-03 完整实现时可直接复用 InterruptReload 入口。
+	// 2. 日志
+	UE_LOG(LogTemp, Warning, TEXT("[F06] %s has died. Killer=%s Source=%s"),
+		*GetName(),
+		LastKiller ? *LastKiller->GetName() : TEXT("None"),
+		*LastDamageSource.ToString());
+
+	// 3. 停止角色能力
+	DisableCharacterOnDeath();
+
+	// 4. 中断换弹（保留 F05-05 的原子性约束）
 	InterruptReload(TEXT("Death"));
+
+	// 5. 构造并广播死亡事件（F08 计分 / F09 表现）
+	FBattleDeathEvent DeathEvent;
+	DeathEvent.Victim = this;
+	DeathEvent.Killer = LastKiller;
+	DeathEvent.DamageSource = LastDamageSource;
+
+	if (const UWorld* World = GetWorld())
+	{
+		if (const ABattleGameState* GS = World->GetGameState<ABattleGameState>())
+		{
+			DeathEvent.RoundId = GS->GetRoundIdentity().RoundId;
+		}
+	}
+
+	OnBattleCharacterDied.Broadcast(DeathEvent);
+
+	// 6. 同步本地死亡表现（保留 F06-01 的本地状态刷新链）
 	RefreshLocalDeathState();
+
+	// F06-04：通知 GameMode 启动权威重生调度（3 秒 + 快照）
+	if (HasAuthority())
+	{
+		if (ABattleGameMode* BattleGameMode = GetWorld() ? GetWorld()->GetAuthGameMode<ABattleGameMode>() : nullptr)
+		{
+			BattleGameMode->NotifyCharacterDied(this);
+		}
+	}
+}
+
+void ABattleCharacter::SetLifeId(const FBattleLifeId& InLifeId)
+{
+	if (HasAuthority())
+	{
+		LifeId = InLifeId;
+		ForceNetUpdate();
+	}
+}
+
+void ABattleCharacter::DisableCharacterOnDeath()
+{
+	// 1. 移动：服务器权威禁用；客户端由 RefreshLocalDeathState 停止移动
+	if (UCharacterMovementComponent* Movement = GetCharacterMovement())
+	{
+		Movement->StopMovementImmediately();
+		if (HasAuthority())
+		{
+			Movement->DisableMovement();
+		}
+	}
+
+	// 2. 输入：仅本地拥有者有效，作为表现层配合
+	if (APlayerController* OwningPlayerController = Cast<APlayerController>(GetController()))
+	{
+		DisableInput(OwningPlayerController);
+	}
+
+	// 3. 取消冲刺并复位速度
+	bIsSprinting = false;
+	bLocalSprintPredicted = false;
+	LastSentSprintIntent = -1;
+	ApplySprintSpeed();
 }
 
 void ABattleCharacter::PawnClientRestart()
@@ -579,6 +681,7 @@ const TCHAR* ABattleCharacter::GetFireRejectReasonText(EFireRejectReason Reason)
 	case EFireRejectReason::MagazineFull:     return TEXT("MagazineFull");
 	case EFireRejectReason::NoReserveAmmo:    return TEXT("NoReserveAmmo");
 	case EFireRejectReason::Sprinting:        return TEXT("Sprinting");
+	case EFireRejectReason::StaleLife:     return TEXT("StaleLife");
 	default:                               return TEXT("Unknown");
 	}
 }
@@ -655,9 +758,12 @@ void ABattleCharacter::Server_Fire_Implementation(
 		return;
 	}
 
-	// 4. LifeId 校验：待 F06 接入后启用。当前客户端传 0 且不校验。
-	// TODO(F06): 生成 LifeId 后比对 ClientLifeId 与当前生命期，旧生命期请求无效。
-	(void)ClientLifeId;
+	// 4. LifeId 校验：拒绝旧生命期请求（F06-04）。
+	if (ClientLifeId != LifeId.LifeIndex)
+	{
+		Reject(EFireRejectReason::StaleLife);
+		return;
+	}
 
 	// 5. 阶段校验：复用 GameMode 的阶段许可。
 	if (!BattleGameMode->CanAttack(BattlePlayerState))
@@ -794,6 +900,7 @@ void ABattleCharacter::PerformAuthoritativeShot(int32 ShotId, const FVector& Vie
 	FBattleShotResult Result;
 	Result.ShotId = ShotId;
 	Result.Shooter = this;
+	Result.DamageSource = FName("Rifle");   // F06-03：当前仅步枪；手雷/近战接入时按武器类型替换
 	Result.BaseDamage = BaseDamage;
 	Result.FinalDamage = BaseDamage;
 
@@ -841,7 +948,7 @@ void ABattleCharacter::PerformAuthoritativeShot(int32 ShotId, const FVector& Vie
 
 	// LifeId 待 F06 生成；当前恒为 0。
 	// TODO(F06): 填充 Result.VictimLifeId = HitCharacter 的当前生命期序号。
-	Result.VictimLifeId = 0;
+	Result.VictimLifeId = HitCharacter->GetLifeId().LifeIndex;
 
 	UE_LOG(LogTemp, Warning,
 		TEXT("PerformShot ShotId=%d RoundId=%d: hit %s (ShooterTeam=%d VictimTeam=%d) damage=%.1f at %s bone=%s"),
@@ -909,7 +1016,7 @@ void ABattleCharacter::Input_Reload()
 {
 	if (const int32 RoundId = GetLocalCombatRoundId(); RoundId > 0)
 	{
-		Server_Reload(RoundId, 0, ++LocalReloadRequestIdCounter);
+		Server_Reload(RoundId, LifeId.LifeIndex, ++LocalReloadRequestIdCounter);
 	}
 }
 
@@ -964,9 +1071,12 @@ void ABattleCharacter::Server_Reload_Implementation(int32 ClientRoundId, int32 C
 		return;
 	}
 
-	// 4. LifeId 校验：待 F06 接入后启用。
-	// TODO(F06): 生成 LifeId 后比对 ClientLifeId 与当前生命期。
-	(void)ClientLifeId;
+	// 4. LifeId 校验：拒绝旧生命期请求（F06-04）。
+	if (ClientLifeId != LifeId.LifeIndex)
+	{
+		Reject(EFireRejectReason::StaleLife);
+		return;
+	}
 
 	// 5. 阶段校验：使用换弹专用许可（与开火许可分离，见阶段权限矩阵）。
 	if (!BattleGameMode->CanReload(BattlePlayerState))
@@ -1603,7 +1713,7 @@ void ABattleCharacter::DebugTriggerFire(int32 RoundIdOffset)
 	UE_LOG(LogTemp, Warning, TEXT("DebugTriggerFire: sending Server_Fire ShotId=%d RoundId=%d"), ShotId, ClientRoundId);
 
 	// 客户端调用，由引擎路由到服务器。
-	Server_Fire(ClientRoundId, 0, ShotId,
+	Server_Fire(ClientRoundId, LifeId.LifeIndex, ShotId,
 		FVector_NetQuantize(ViewOrigin), FVector_NetQuantizeNormal(ViewDir));
 }
 
@@ -1639,7 +1749,7 @@ void ABattleCharacter::DebugTriggerReload()
 		return;
 	}
 
-	Server_Reload(ClientRoundId, 0, ReloadRequestId);
+	Server_Reload(ClientRoundId, LifeId.LifeIndex, ReloadRequestId);
 }
 
 bool ABattleCharacter::DebugKillSelf()
@@ -1689,6 +1799,12 @@ bool ABattleCharacter::DebugReviveSelf()
 	// 仅恢复生命与存活位；不重置弹药、不重置位置（属 F06-04 重生调度）。
 	CurrentHealth = MaxHealth;
 	bIsAlive = true;
+
+	// F06-03：复活后重置死亡守卫与致死来源，否则二次死亡不再广播
+	bDeathEventBroadcasted = false;
+	LastKiller = nullptr;
+	LastDamageSource = NAME_None;
+
 	RefreshLocalDeathState();
 	OnCurrentHealthChanged.Broadcast();
 

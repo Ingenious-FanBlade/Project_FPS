@@ -157,6 +157,10 @@ struct FBattleShotResult
 	UPROPERTY(BlueprintReadOnly, Category = "Battle|Shot")
 	FName HitBoneName;
 
+	/** 致死来源名称，供 F06 死亡事件消费。 */
+	UPROPERTY(BlueprintReadOnly, Category = "Battle|Shot")
+	FName DamageSource = NAME_None;
+
 	/** 是否命中了可受伤的战斗角色（即 Victim 有效）。 */
 	bool HasVictim() const { return Victim != nullptr; }
 };

@@ -35,6 +35,31 @@ struct FDamageDecision
 	FString RejectReason;
 };
 
+/** 死亡事件载荷，供 F08 计分 / F09 表现消费。 */
+USTRUCT(BlueprintType)
+struct FBattleDeathEvent
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Battle|Death")
+	TObjectPtr<AActor> Victim = nullptr;
+
+	/** 凶手，环境死亡/自杀时可为空。 */
+	UPROPERTY(BlueprintReadOnly, Category = "Battle|Death")
+	TObjectPtr<AActor> Killer = nullptr;
+
+	/** 致死来源名称（如 "Rifle"）。 */
+	UPROPERTY(BlueprintReadOnly, Category = "Battle|Death")
+	FName DamageSource = NAME_None;
+
+	/** 死亡时所在回合。 */
+	UPROPERTY(BlueprintReadOnly, Category = "Battle|Death")
+	int32 RoundId = 0;
+};
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(
+	FOnBattleCharacterDied, const FBattleDeathEvent&, DeathEvent);
+
 /**
  * 正式对战角色（F04／F05 的宿主）。
  *
@@ -273,6 +298,21 @@ public:
 	/** Local notification after the owning pawn enters or leaves the dead state. */
 	FSimpleMulticastDelegate OnLocalDeathStateChanged;
 
+	/** 死亡事件广播，F08 计分 / F09 表现监听。 */
+	UPROPERTY(BlueprintAssignable, Category = "Battle|Death")
+	FOnBattleCharacterDied OnBattleCharacterDied;
+
+	UFUNCTION(BlueprintPure, Category = "Battle|Death")
+	ABattleCharacter* GetLastKiller() const { return LastKiller; }
+
+	UFUNCTION(BlueprintPure, Category = "Battle|Death")
+	FName GetLastDamageSource() const { return LastDamageSource; }
+
+	UFUNCTION(BlueprintPure, Category = "Battle|Life")
+	FBattleLifeId GetLifeId() const { return LifeId; }
+
+	/** 服务器在重生接管后设置生命期。 */
+	void SetLifeId(const FBattleLifeId& InLifeId);
 	//~End F06-01 生命与伤害
 
 public:
@@ -367,6 +407,9 @@ protected:
 
 		// F04-04 冲刺互斥新增
 		Sprinting,
+
+		// F06-04 生命期校验新增
+		StaleLife,
 	};
 
 	/** 返回拒绝原因的可读文本。 */
@@ -407,6 +450,10 @@ protected:
 	UPROPERTY(ReplicatedUsing = OnRep_IsAlive, BlueprintReadOnly, Category = "Battle|Health")
 	bool bIsAlive = true;
 
+	/** 当前生命期标识（服务器权威，复制给相关端）。 */
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Battle|Life")
+	FBattleLifeId LifeId;
+
 	/** 权威死亡后中断换弹，并同步 Listen Server 本地角色。 */
 	void HandleDeath();
 
@@ -419,6 +466,19 @@ protected:
 
 	void RefreshLocalDeathState();
 	bool bHandledLocalDeath = false;
+
+	/** 最近一次有效致伤来源（挨打即更新，便于后续算助攻）。 */
+	UPROPERTY(BlueprintReadOnly, Category = "Battle|Death")
+	TObjectPtr<ABattleCharacter> LastKiller = nullptr;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Battle|Death")
+	FName LastDamageSource = NAME_None;
+
+	/** 死亡事件防重入守卫：按生命期只广播一次。 */
+	bool bDeathEventBroadcasted = false;
+
+	/** 停止角色能力（移动/输入/冲刺）。 */
+	void DisableCharacterOnDeath();
 
 	//~End F06-01 生命与伤害
 

@@ -4,14 +4,16 @@
 - **实现状态**：
   - F06-01 已实现权威生命、存活状态、统一伤害入口及本地战斗 HUD 血量接线。
   - F06-02 已实现伤害规则决策（敌我过滤与重生保护判定），采用 C++ 兜底及 `BlueprintNativeEvent` 暴露给 Lua 的钩子设计。
-- **未实现**：正式死亡事件（F06-03）、重生（F06-04）、主动攻击取消保护（F06-05）。
-- **验证状态**：已通过 UE 5.8.4 `Lvl_FirstPerson` 双客户端 PIE 验证权威射线、伤害与状态复制、基础扣血逻辑；未进行独立 Dedicated Server 联调及规则拦截（F06-02）验证。
+  - F06-03 已实现正式死亡事件：致死来源记录、按生命期只广播一次的 `OnBattleCharacterDied` 委托、死亡时停止角色能力。
+  - F06-04 已实现生命期标识 `LifeId` 分配/校验与旧生命期伤害拒绝。
+- **未实现**：主动攻击取消保护（F06-05）；独立服务器联调与双客户端联机验收待执行。
+- **验证状态**：已通过 UE 5.8.4 `Lvl_FirstPerson` 双客户端 PIE 验证权威射线、伤害与状态复制、基础扣血逻辑；F06-03/F06-04 已完成 Editor 编译（UHT 反射与 C++ 编译通过）及单进程 PIE 基础验证（死亡、重复不重复触发、复活/3 秒自动重生、阶段取消、开火换弹未出现 `StaleLife` 拒绝）；未进行独立 Dedicated Server 联调及规则拦截（F06-02）验证。
 
 ## 2. 接口定义
 ### `ApplyDamageEntry`
 - **函数签名**：`void ApplyDamageEntry(const FBattleShotResult& ShotResult)`
 - **执行端**：仅服务器。
-- **职责**：从命中角色的生命扣减 `FinalDamage`，将结果限制在 `[0, MaxHealth]`。首次归零时将 `bIsAlive` 设为 `false`，调用 `HandleDeath` 中断换弹并记录日志。
+- **职责**：从命中角色的生命扣减 `FinalDamage`，将结果限制在 `[0, MaxHealth]`。通过 `DecideDamage` 后记录本次致伤来源（`LastKiller`／`LastDamageSource`，被拦截的伤害不记录）；拒绝 `ShotResult.VictimLifeId != 0` 且不等于当前 `LifeId.LifeIndex` 的旧生命期伤害。首次归零时将 `bIsAlive` 设为 `false`，调用 `HandleDeath` 停止角色能力、中断换弹并广播死亡事件。
 - **前置条件**：调用方在服务器确认 `Result.Victim` 有效后，将结果提交给该角色。入口在非权威端或角色已死亡时直接返回。
 
 ### `DecideDamage`
@@ -27,28 +29,55 @@
 - **职责**：重生保护计时。`BeginSpawnProtection` 在角色出生（`BeginPlay` 权威分支）调用，时长取 `SpawnProtectionDuration`（默认 1.5 秒，玩法设计第 5 节）。`EndSpawnProtection` 供 F06-05 主动攻击取消时调用。
 - **状态**：`SpawnProtectionEndTime`（`double`，服务器时间戳）本期**不复制**；客户端 HUD 保护提示由 F06-05 决定复制方案。
 
+### `FBattleDeathEvent` / `OnBattleCharacterDied`（F06-03）
+
+- **`FBattleDeathEvent`**（`USTRUCT(BlueprintType)`，共享载荷）：
+  - `Victim`：`TObjectPtr<AActor>`，死者，只读。
+  - `Killer`：`TObjectPtr<AActor>`，凶手，环境死亡／自杀时可为空，只读。
+  - `DamageSource`：`FName`，致死来源名称（如 `"Rifle"`），只读。
+  - `RoundId`：`int32`，死亡时所在回合，取自 `ABattleGameState::GetRoundIdentity().RoundId`。
+- **委托**：`FOnBattleCharacterDied OnBattleCharacterDied`（`UPROPERTY(BlueprintAssignable)`），蓝图与 C++ 均可监听，供 F08 计分／F09 表现消费。
+- **广播时机**：仅服务器 `HandleDeath` 内，顺序：置幂等守卫 → 记日志 → `DisableCharacterOnDeath` → `InterruptReload("Death")` → 构造并广播 `OnBattleCharacterDied` → `RefreshLocalDeathState` → `NotifyCharacterDied`（F06-04 重生调度）。
+- **去重语义**：按生命期只广播一次（`bDeathEventBroadcasted` 守卫）；角色原地复活／重建时重置守卫。
+- **执行端**：`HandleDeath` 仅服务器调用；委托为多播，订阅方收到时 `RoundId` 已由服务器填充。
+
+### `GetLastKiller` / `GetLastDamageSource`
+
+- **签名**：`ABattleCharacter* GetLastKiller() const`、`FName GetLastDamageSource() const`（均为 `BlueprintPure`）。
+- **执行端**：两端可调用。来源字段不复制，仅服务器侧有最新值；客户端消费致死来源请读 `OnBattleCharacterDied` 载荷。
+- **职责**：返回最近一次有效致伤来源。空表示无凶手或未被有效伤害。
+
+### `LifeId` / `GetLifeId` / `SetLifeId`（F06-04）
+
+- **字段**：`FBattleLifeId LifeId`（`UPROPERTY(Replicated, BlueprintReadOnly)`，服务器权威，复制给相关端）。`RoundId` 取当前对局，`LifeIndex` 首次出生为 1，每次重生 +1，不复用。
+- **签名**：`FBattleLifeId GetLifeId() const`（`BlueprintPure`）；`void SetLifeId(const FBattleLifeId&)`（仅服务器写入，重生接管后调用）。
+- **校验**：`Server_Fire`／`Server_Reload` 要求 `ClientLifeId == LifeId.LifeIndex`，不匹配以 `StaleLife` 拒绝；`PerformAuthoritativeShot` 填 `FBattleShotResult::VictimLifeId = HitCharacter->GetLifeId().LifeIndex`；`ApplyDamageEntry` 拒绝旧生命期伤害。
+
 ## 3. 复制属性
 - `CurrentHealth` (float)：当前生命值，通过 RepNotify 同步相关客户端。初始 `-1` 表示尚无快照，`0` 是有效零血。最大生命值沿用角色类默认配置，默认 100。
 - `bIsAlive` (bool)：权威存活状态，复制范围沿用既有设置。客户端由 `OnRep_IsAlive` 与血量通知共同驱动[拥有者死亡处理](HealthAndRespawn.md#f06-03-拥有者死亡处理)。
+- `LifeId` (`FBattleLifeId`)：当前生命期标识，`Replicated`，服务器权威写入；首次出生 `LifeIndex=1`，重生后递增。
 
 ## 4. 对接说明
 - 已在 F05 的 `Server_Fire_Implementation` 中，用 `bIsAlive` 替换了原存活校验占位符。
 - `PerformAuthoritativeShot` 调用 `Result.Victim->ApplyDamageEntry(Result)`。命中场景或射线落空时，在调用前返回。射线和胶囊配置见[武器系统](WeaponSystem.md#8-f05-04-射线命中与反馈)。
-
 - 本地控制器订阅角色的 C++ 委托 `OnCurrentHealthChanged`。服务器初始化及实际扣血时广播，客户端由 `OnRep_CurrentHealth` 广播。HUD 只读取当前接管角色，见[生命与重生](HealthAndRespawn.md)。
+- F06-03：`FBattleShotResult` 追加 `FName DamageSource`（只追加字段，不改既有字段；`PerformAuthoritativeShot` 当前填 `"Rifle"`，手雷／近战接入时按武器类型替换）。`HandleDeath` 广播的 `FBattleDeathEvent::Killer` 取自 `FBattleShotResult::Shooter`（`Cast<ABattleCharacter>`），`DamageSource` 取自 `FBattleShotResult::DamageSource`。F08 计分在 M2 接入该委托；F09 表现可监听同委托。
+- F06-04：`Server_Fire`/`Server_Reload` 校验 `ClientLifeId` 与角色当前 `LifeId.LifeIndex`，不匹配返回 `StaleLife`；`PerformAuthoritativeShot` 填充 `Result.VictimLifeId`。`EFireRejectReason` 末尾追加 `StaleLife`（不调整既有枚举值）。客户端开火/换弹（Lua `BP_BattleCharacter.lua` 与 C++ 调试入口）提交当前 `LifeIndex`。
 
 ## 5. 未实现与待验证
 - Lua 侧 `DecideDamage` 覆写未实现；需先完成 Dedicated Server 上的 UnLua 运行验证（见 WeaponSystem.md 第 10 节）。
 - `SpawnProtectionEndTime` 的客户端复制与 HUD 提示属 F06-05。
 - 主动攻击取消保护属 F06-05，`EndSpawnProtection` 接口已提供。
-- 服务端正式死亡事件、致死来源与按生命期去重待接入。
-- `VictimLifeId` 填充待 F06-04。
 - 独立 Dedicated Server 环境下的伤害同步与规则拦截待验证。
+- 双客户端真实击杀的 `Killer`/`Source=Rifle`、旧生命期请求拒绝与日志条数核对待验证。
 
 ## 6. 变更记录
 
 | 日期 | 变更 | 接口影响 | 验证状态 |
 | --- | --- | --- | --- |
+| 2026-12-20 | F06-04 生命期校验：`ApplyDamageEntry` 拒绝旧生命期伤害；`Server_Fire`/`Server_Reload` 校验 `ClientLifeId`；`PerformAuthoritativeShot` 填 `VictimLifeId`；`EFireRejectReason` 追加 `StaleLife` | 新增 `StaleLife`；`Server_Fire`/`Server_Reload` 行为变更（旧生命期拒绝）；`VictimLifeId` 开始填充；不改变既有 RPC 签名 | Editor 编译通过；单进程 PIE 正常开火/换弹通过校验；旧生命期拒绝与双客户端待验证 |
+| 2026-12-19 | F06-03 死亡事件：新增 `FBattleDeathEvent` 结构体与 `OnBattleCharacterDied` 委托（按生命期只广播一次）；`ApplyDamageEntry` 在 `DecideDamage` 通过后记录 `LastKiller`／`LastDamageSource`；`HandleDeath` 停止角色能力、中断换弹并广播事件；新增 `GetLastKiller`／`GetLastDamageSource`；`DebugReviveSelf` 重置死亡守卫；`FBattleShotResult` 追加 `DamageSource` | 新增 `FBattleDeathEvent`、`FOnBattleCharacterDied`、`OnBattleCharacterDied`、`GetLastKiller`、`GetLastDamageSource`；`ApplyDamageEntry`/`HandleDeath` 行为变更；`FBattleShotResult` 追加 `DamageSource`（只追加字段） | Editor 编译（UHT + C++）通过；单进程 PIE 验证死亡、重复不重复触发、复活恢复；双客户端真实击杀与日志条数待验证 |
 | 2026-12-07 | F06-02 伤害规则：`ApplyDamageEntry` 接入 `DecideDamage` 决策钩子（`BlueprintNativeEvent`，C++ 默认实现敌我过滤与重生保护，Lua 可覆写）；新增 `BeginSpawnProtection`／`EndSpawnProtection`／`IsSpawnProtected` 与 `SpawnProtectionDuration`（1.5 秒） | 新增 `FDamageDecision` 结构、`DecideDamage` 决策钩子、三个保护接口；`ApplyDamageEntry` 行为变更（拦截友军与保护期伤害）；不改变 F05 RPC 签名 | C++ 编译待执行；双端 PIE 验证友军过滤与保护期待验证 |
 | 2026-12-03 | 将权威射线伤害提交给命中角色，并在服务器初始化 Battle 胶囊的射线响应。 | 伤害入口签名、服务器校验链和属性复制范围沿用原约定。 | UE 5.8.4 Editor 构建、仓库检查与双客户端 PIE 通过。四次有效命中 `C_1` 血量依次为 75、50、25、0。再次命中已死亡目标时无额外扣血。 |
 | 2026-12-03 | 合并 `ABattleCharacter` 重复的属性复制注册函数以修复 C2084 | 保留生命值、存活和冲刺状态的复制注册，对外契约不变。 | UE 5.8.4 Editor 构建通过，双客户端验证待执行。 |
