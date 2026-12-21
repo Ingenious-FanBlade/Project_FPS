@@ -83,6 +83,9 @@ public:
 	bool ForceAdvanceRound();
 	//~End M2 调试入口
 
+	/** 角色死亡后由 Character 调用：启动权威重生调度（服务器）。 */
+	void NotifyCharacterDied(ABattleCharacter* DeadCharacter);
+
 protected:
 
 	/** 在首次生成玩家前解析未由 GameMode 蓝图指定的默认 Pawn 类。 */
@@ -135,4 +138,23 @@ protected:
 
 	/** 倒计时计时器。 */
 	FTimerHandle CountdownTimer;
+
+	/** 每玩家重生调度。 */
+	struct FRespawnSchedule
+	{
+		TWeakObjectPtr<ABattlePlayerController> Controller;
+		TWeakObjectPtr<ABattleCharacter> DeadPawn;
+		int32 RoundId = 0;
+		int32 NextLifeIndex = 1;
+		FTimerHandle Timer;
+	};
+	TMap<TWeakObjectPtr<ABattlePlayerController>, FRespawnSchedule> RespawnSchedules;
+
+	/** 重生延迟（玩法设计第 5 节：3 秒）。 */
+	UPROPERTY(EditDefaultsOnly, Config, Category = "Battle|Respawn")
+	float RespawnDelaySeconds = 3.0f;
+
+	void OnRespawnTimer(TWeakObjectPtr<ABattlePlayerController> ControllerPtr, int32 RoundId);
+	void CancelRespawnSchedule(ABattlePlayerController* Controller, const TCHAR* Reason);
+	void CancelAllRespawnSchedules(const TCHAR* Reason);
 };

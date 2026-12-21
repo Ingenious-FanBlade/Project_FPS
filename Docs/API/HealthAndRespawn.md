@@ -3,8 +3,8 @@
 ## 1. 模块职责与当前状态
 
 - 正式 Battle 路径已接入权威血量。服务器初始化并扣减生命，拥有当前角色的本地 `ABattlePlayerController` 读取权威血量并刷新 Battle HUD。服务器伤害入口和存活状态见[生命与伤害](HealthAndDamage.md)。
-- F06-04 客户端读取服务器重生截止时间，并在接管新 Pawn 后重新绑定 HUD。正式死亡事件、服务端重生调度及保护取消由对应任务接入。
-- 相关源码为 `Source/Project_FPS/Battle/BattleCharacter.h/.cpp`、`BattlePlayerController.h/.cpp` 与 `Source/Project_FPS/Variant_Shooter/UI/BattleHUDWidget.h/.cpp`。
+- F06-04 客户端读取服务器重生截止时间，并在接管新 Pawn 后重新绑定 HUD。F06-03 已接入服务器正式死亡事件（`FBattleDeathEvent` + `OnBattleCharacterDied`，按生命期只广播一次）与死亡时停止角色能力；F06-04 服务端正式重生调度已接入（3 秒、销毁旧 Pawn、`RestartPlayer` 生成新 Pawn、分配并校验 `LifeId`）；保护取消仍由 F06-05 接入。
+- 相关源码为 `Source/Project_FPS/Battle/BattleCharacter.h/.cpp`、`BattlePlayerController.h/.cpp`、`BattleGameMode.h/.cpp` 与 `Source/Project_FPS/Variant_Shooter/UI/BattleHUDWidget.h/.cpp`。
 - 设计依据见[玩法设计第 5 节](../Design/01-gameplay.md#5-死亡与重生)、[客户端设计第 4 节](../Design/02-client.md#4-状态接收与界面)、[服务端设计第 2 节](../Design/03-server.md#2-状态归属)。
 
 ## 2. F06-01 客户端接口
@@ -36,8 +36,8 @@
 ## 4. 后续模块边界
 
 - F06-02：服务端处理友军、保护和已死亡目标等伤害规则。
-- F06-03：服务端提交正式死亡事件，客户端显示死亡并协调 F04／F05 停止本地动作。F06-01 仅显示权威零血。
-- F06-04：客户端消费截止时间和新 Pawn。服务端负责重生调度、出生点、接管、LifeId 与装备初始化。
+- F06-03：服务端提交正式死亡事件（`FBattleDeathEvent` 经 `OnBattleCharacterDied` 广播，按生命期一次），客户端显示死亡并协调 F04／F05 停止本地动作。已接入。
+- F06-04：客户端消费截止时间和新 Pawn。服务端已接入重生调度、默认 `PlayerStart` 出生、接管、`LifeId` 分配与装备初始化（`RestartPlayer`）。`LifeIndex` 校验已接入 `Server_Fire`/`Server_Reload`。
 - F06-05：服务端决定保护的生效与取消，客户端接收并显示结果。
 
 ## 5. 人工验收
@@ -54,6 +54,8 @@
 
 | 日期 | 变更 | 接口影响 | 验证状态 |
 | --- | --- | --- | --- |
+| 2026-12-20 | F06-04 服务端重生调度与 LifeId 校验：3 秒后销毁旧 Pawn、`RestartPlayer` 生成并接管新 Pawn、分配 `LifeId`；阶段退出/登出/强制推进取消调度并清快照；`Server_Fire`/`Server_Reload` 校验 `ClientLifeId`，`PerformAuthoritativeShot` 填 `VictimLifeId`，`ApplyDamageEntry` 拒绝旧生命期伤害；Lua 开火/换弹传当前 `LifeIndex` | 新增 `LifeId`/`GetLifeId`/`SetLifeId`、`NotifyCharacterDied`、`StaleLife`；`Server_Fire`/`Server_Reload` 增加生命期校验；`VictimLifeId` 开始填充；新增 `LifeId` 复制；不改变既有 RPC 签名 | Editor 编译通过；单进程 PIE 验证死亡→3 秒倒计时→自动重生、二次重生递增、阶段取消；双客户端/Dedicated Server 待验证 |
+| 2026-12-19 | F06-03 死亡事件：`HandleDeath` 幂等广播 `OnBattleCharacterDied`（`FBattleDeathEvent`）、停能力、记录来源；`ApplyDamageEntry` 记录 `LastKiller`/`LastDamageSource`；`DebugReviveSelf` 重置守卫；`FBattleShotResult` 追加 `DamageSource` | 新增 `FBattleDeathEvent`、`FOnBattleCharacterDied`、`OnBattleCharacterDied`、`GetLastKiller`、`GetLastDamageSource`；行为变更；`FBattleShotResult` 追加字段 | Editor 编译通过；单进程 PIE 验证死亡、重复不重复触发、复活恢复；双客户端/日志条数待验证 |
 | 2026-11-25 | 建立 F06-01 客户端生命状态契约草案，并增加 HUD 无权威快照状态 | 既有 `UpdateBattleHUDHealth` 签名不变；约定 `(0, 0)` 表示清除旧生命 | UE 5.8.4 `Project_FPSEditor Win64 Development` 编译及 4 项 CI 单测通过；仓库检查仅因缺少 `luac5.4` 未通过；服务器接口、Controller 绑定和双客户端运行验证待完成 |
 | 2026-12-03 | 正式 HUD 接入角色权威血量 | 新增只读最大血量和本地血量委托，沿用现有复制字段和 HUD 更新签名 | UE 5.8.4 Editor 构建、仓库检查及 4 项 CI 单测通过。双客户端、Listen Server 与 Pawn 切换待人工验收 |
 
@@ -63,7 +65,10 @@
 - 两个属性各自的 RepNotify 都重新评估本地死亡状态。Listen Server 本地角色由权威写入路径同步，拥有者接管时重新读取已有快照。清理按当前 Pawn 的本地状态边沿执行一次。恢复需同时满足存活位为真且血量已离开零。原有 `OnCurrentHealthChanged` 的广播语义不变。
 - 进入死亡时清除连发计时器、停止第一人称开火和换弹动画、丢弃待消费的移动输入并结束跳跃和冲刺预测。C++ 本地无参委托 `OnLocalDeathStateChanged` 在状态边沿广播，Controller 据此刷新当前 Pawn 的死亡提示与换弹 HUD，并清除上一帧积累的视角输入。解绑旧 Pawn 时移除订阅，销毁 Pawn 输入组件时清除 Lua 连发计时器。
 - 接收死亡快照的客户端用同一状态驱动第三人称表现。使用兼容骨骼和动画蓝图的 Battle 身体网格播放现有 `MM_Death_Front_01` 一次并保持末帧。同一 Pawn 调试复活时恢复原动画蓝图。倒地动画只改变身体表现，角色碰撞和比赛规则由既有实现处理。动画通过软路径载入，其资源目录登记在 `Config/DefaultGame.ini` 的 Cook 列表中。
-- `BattleTestRevive` 恢复同一 Pawn 的存活与生命快照。重新按键时继续检查比赛阶段、菜单和武器。服务端正式死亡事件、生命期去重、计分和自动重生待对应任务接入。
+- 服务器权威 `HandleDeath`：置 `bDeathEventBroadcasted` 幂等守卫 → 记日志（含 Killer/Source）→ `DisableCharacterOnDeath`（服务器 `DisableMovement`、本地 `DisableInput`、取消冲刺与预测）→ `InterruptReload("Death")` → 构造并广播 `FBattleDeathEvent`（`Victim`/`Killer`/`DamageSource`/`RoundId`，`RoundId` 取自 `ABattleGameState::GetRoundIdentity().RoundId`）→ `RefreshLocalDeathState` → `NotifyCharacterDied`（F06-04 重生调度）。`HandleDeath` 仅服务器调用。
+- 致死来源在 `ApplyDamageEntry` 通过 `DecideDamage` 后记录（`LastKiller`、`LastDamageSource`），被拦截的伤害不记录；字段不复制，仅服务器侧有效，客户端通过死亡事件载荷消费。
+- `DebugReviveSelf` 原地复活时重置 `bDeathEventBroadcasted`、`LastKiller`、`LastDamageSource`，保证同一角色二次死亡可再次广播。`BeginPlay` 服务器段显式重置上述字段作为兜底。
+- `BattleTestRevive` 恢复同一 Pawn 的存活与生命快照。重新按键时继续检查比赛阶段、菜单和武器。服务端正式死亡事件与生命期去重已由 F06-03 接入；计分（F08）待对应任务接入。
 
 实现见 [BattleCharacter.cpp](../../Source/Project_FPS/Battle/BattleCharacter.cpp) 和 [BP_BattleCharacter.lua](../../Content/Script/Client/Characters/BP_BattleCharacter.lua)。关联契约见 [角色移动](CharacterMovement.md)、[武器系统](WeaponSystem.md) 和 [战斗 HUD](BattleHUD.md)。
 
@@ -83,33 +88,38 @@
 | `FBattleRespawnSnapshot::DeadPawn` | `ABattleCharacter` 的复制对象引用，空快照为 null。当前用回合号与 Pawn 对象区分生命期。 |
 | `FBattleRespawnSnapshot::RespawnEndServerTime` | `double`，与 `GetServerWorldTimeSeconds()` 同时基的绝对服务器秒数，空快照为 0。 |
 
-快照作为 Controller 属性以 `COND_OwnerOnly` 从服务器复制给拥有者，无新增 RPC，也不依赖按事件逐条送达。Listen Server 本地玩家直接刷新。服务端正式调度仍由服务端持有计时器，负责在到期时重新校验回合、阶段和死亡生命期，选出生点、生成并接管新 Pawn、分配 `LifeId`、初始化装备。未来接入 `LifeId` 时一并更新快照、调度校验与消费条件。
+快照作为 Controller 属性以 `COND_OwnerOnly` 从服务器复制给拥有者，无新增 RPC。Listen Server 本地玩家直接刷新。服务端正式调度由 `ABattleGameMode` 持有计时器，到期重新校验回合、阶段和死亡生命期，选出生点、生成并接管新 Pawn、分配 `LifeId`、初始化装备。
 
-客户端在快照、死亡状态、Pawn 绑定、阶段、回合或 GameState 更新后重新读当前状态。只有当前绑定的 Pawn 确认阵亡且与快照匹配，并处于 `InProgress` 时才显示正数剩余时间。显示约每 0.1 秒按服务器时钟刷新。截止时间缺失、到期、被清除或重生阶段关闭时停止倒计时，当前死亡 Pawn 保留「已阵亡」。建议保留死亡 Pawn 的接管关系到新 Pawn 就绪，解除占有或销毁后当前 HUD 解绑。
+客户端在快照、死亡状态、Pawn 绑定、阶段、回合或 GameState 更新后重新读当前状态。只有当前绑定的 Pawn 确认阵亡且与快照匹配，并处于 `InProgress` 时才显示正数剩余时间。显示约每 0.1 秒按服务器时钟刷新。截止时间缺失、到期、被清除或重生阶段关闭时停止倒计时，当前死亡 Pawn 保留「已阵亡」。
 
 `OnRep_Pawn` 和 `AcknowledgePossession` 进入同一个绑定流程。切换时移除旧生命、死亡、武器及销毁回调，停止本地重生与换弹计时器，清理 HUD 与积累的视角输入，再主动读取新 Pawn 权威生命和弹药。重复通知复用已有绑定。旧快照即使晚于新 Pawn 清除，也只会匹配旧 Pawn。移动、视角、开火与换弹继续使用现有阶段与菜单限制。切图与 Controller 结束时解除本地绑定并停止刷新，服务端无缝切图时清除留存快照。
 
-### 服务端最小调用
+### 服务端正式重生调度（F06-04）
 
-变量 `Controller`、`GameState`、`DeadPawn` 取自服务器当前对局。服务器记录 `RoundId` 和 `DeadPawn` 供同一次调度的完成和取消路径使用。
+- 角色死亡后 `ABattleCharacter::HandleDeath`（服务器）调用 `ABattleGameMode::NotifyCharacterDied`，由 GameMode 用 `ABattleGameState::GetServerWorldTimeSeconds() + 3.0` 计算截止时间并调用 `ABattlePlayerController::SetRespawnSnapshot`。
+- GameMode 持有每个玩家的重生计时器；到期 `OnRespawnTimer` 校验 `RoundId`、`CanRespawn`、旧 Pawn 仍死亡且仍由该 Controller 接管后：
+  1. 销毁旧 Pawn 前调用 `ClearRespawnSnapshot(RoundId, DeadPawn)`；
+  2. `UnPossess` 并销毁旧 Pawn；
+  3. `RestartPlayer(Controller)` 按默认 `PlayerStart` 生成并接管新 Pawn；
+  4. 将新 Pawn 的 `LifeId` 设置为 `(RoundId, 旧 LifeIndex + 1)`。
+- 阶段离开 `InProgress`、玩家登出、强制推进回合时取消未完成的重生调度并清快照。
+- 重生延迟 `RespawnDelaySeconds` 默认 3 秒（玩法设计第 5 节）。
+- 新 Pawn 的 `BeginPlay` 会初始化 `LifeId = (当前 RoundId, 1)`；GameMode 在接管后覆盖为递增的 `LifeIndex`。
+- `DebugReviveSelf` / `BattleTestRevive` 仍为原地调试复活，不经过重生调度；其 `LifeIndex` 不变。
 
-```cpp
-const int32 RoundId = GameState->GetRoundIdentity().RoundId;
-const double Deadline = GameState->GetServerWorldTimeSeconds() + 3.0;
-if (Controller->SetRespawnSnapshot(RoundId, DeadPawn, Deadline))
-{
-    // 在服务端记录本次调度并启动权威计时器。
-}
-```
+### 生命期校验（F06-04）
 
-取消调度或完成新 Pawn 接管时，用调度记录中的回合号和旧 Pawn 清除快照。完成路径可在销毁旧 Pawn 前调用。
-
-```cpp
-Controller->ClearRespawnSnapshot(ScheduledRoundId, ScheduledDeadPawn);
-```
+- `ABattleCharacter::LifeId`（`FBattleLifeId`）为服务器权威、复制字段；`GetLifeId()` 读取，`SetLifeId()` 仅服务器写入。
+- `Server_Fire` / `Server_Reload` 校验 `ClientLifeId == LifeId.LifeIndex`，不匹配以 `StaleLife` 拒绝。
+- `PerformAuthoritativeShot` 填 `FBattleShotResult::VictimLifeId = HitCharacter->GetLifeId().LifeIndex`。
+- `ApplyDamageEntry` 对 `VictimLifeId != 0` 且不等于当前 `LifeIndex` 的伤害拒绝（`0` 兼容旧调用）。
+- 客户端开火/换弹（Lua `BP_BattleCharacter.lua` 与 C++ 调试入口）提交当前 `LifeIndex`。
+- `EFireRejectReason` 末尾新增 `StaleLife`，不调整既有枚举值。
 
 ### 验证记录
 
 2026-12-10 接入拥有者重生快照、HUD 倒计时与新 Pawn 清理。UE 5.8 Editor Development 编译、仓库检查和 4 项仓库检查器单测通过。正式服务端调度、`LifeId` 与出生点联调待完成。
 
 在隔离副本的 `Lvl_FirstPerson`／`BP_BattleGameMode` 中运行 2 名玩家、作为客户端运行的无渲染 PIE。场景断言通过。A 先阵亡再收到截止时间，B 继续开火。倒计时归零后 A 保持阵亡。两次接管不同 Pawn 后读取了各自的生命和弹药，重复接管通知与迟到的旧快照未覆盖新角色，换弹中死亡会终止旧进度。阶段关闭、回合变化、服务端清除和切图前回调均覆盖。移动与视角检查了本地输入门控，开火与换弹通过调试入口走服务端请求。物理键鼠、渲染画面、实际无缝切图以及正式服务端调度待联调。UE 通用地图自动化将既有角色阵亡的 Error 日志计为失败，以上结果来自独立的场景断言。
+
+2026-12-20 接入服务端正式重生调度与 LifeId 校验。单进程 PIE 验证：`BattleTestPhase 3` 进入 InProgress，`BattleTestKillSelf` 后 HUD 显示 3 秒倒计时，到期自动生成新 Pawn 并恢复满血/弹药，可移动开火；再次击杀可再次重生（LifeIndex 递增）；3 秒内切到 `Ended` 时调度取消、不重生。Lua 开火/换弹已传当前 `LifeIndex`，未见 `StaleLife` 拒绝。双客户端、Dedicated Server、真实旧生命期请求拒绝与日志条数待验证。

@@ -14,6 +14,11 @@ local Math = UE.UKismetMathLibrary
 local System = UE.UKismetSystemLibrary
 local FireKeyName = "LeftMouseButton"
 
+local function getLifeIndex(self)
+    local lifeId = self.LifeId
+    return lifeId and lifeId.LifeIndex or 0
+end
+
 local FireMontage = UE.UObject.Load(
     "/Game/Variant_Shooter/Anims/FP_Rifle_Shoot_Montage")
 local ReloadSequence = UE.UObject.Load(
@@ -57,7 +62,7 @@ local function tryFire(self, roundId, now)
     end
 
     self:Server_Fire(
-        roundId, 0, self.LocalShotId,
+        roundId, getLifeIndex(self), self.LocalShotId,
         Math.MakeVector_NetQuantize(origin.X, origin.Y, origin.Z),
         Math.MakeVector_NetQuantizeNormal(direction.X, direction.Y, direction.Z))
 end
@@ -146,7 +151,7 @@ function M:ReloadPressed()
             ReloadSequence, "Arms", 0.05, 0.10, playRate, 1, -1.0, 0.0)
     end
 
-    self:Server_Reload(roundId, 0, self.LocalReloadId)
+    self:Server_Reload(roundId, getLifeIndex(self), self.LocalReloadId)
 end
 
 UnLua.Input.BindKey(M, FireKeyName, "Pressed", M.FirePressed)
