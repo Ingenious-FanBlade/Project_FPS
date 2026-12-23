@@ -223,7 +223,7 @@ F09-04 的本地菜单独立于 Battle HUD。打开或关闭时仍按原有规�
 
 | 依赖 | 当前缺口与接入点 |
 | --- | --- |
-| F05-04 权威命中 | `FBattleShotResult` 只在服务器传给 F06，`Multicast_FireEffect` 在判伤前广播开火。徐乐瑶提供实际扣血后的确认，欧阳兆鸿在开枪方拥有者端接收，按回合、开枪 Pawn／LifeId、`ShotId` 验证与去重后调用 `UpdateBattleHUDHitConfirmed()`。致死扣血同样确认。详见[武器系统](WeaponSystem.md#86-反馈) |
+| F05-04 权威命中 | `FBattleShotResult` 只在服务器传给 F06。`Multicast_FireEffect` 在判伤后广播并选择枪声；正式 HUD 的 `UpdateBattleHUDHitConfirmed()` 接线仍待实现。详见[武器系统](WeaponSystem.md#86-反馈) |
 | F06-05 重生保护 | 服务器已有保护判定和内部截止时间，拥有者尚收不到。接口建议见[生命与伤害](HealthAndDamage.md#7-f09-03-拥有者反馈依赖)。接入后读取当前 Pawn 的权威快照，用 `AGameStateBase::GetServerWorldTimeSeconds()` 计算正剩余秒数。提示显示期间以 0.1 秒本地计时器刷新 `UpdateBattleHUDProtection(true, RemainingSeconds)`。到期、提前取消、死亡、结算、换 Pawn 或解绑时停止刷新并传入 `false, 0` |
 
 ### 本次验证

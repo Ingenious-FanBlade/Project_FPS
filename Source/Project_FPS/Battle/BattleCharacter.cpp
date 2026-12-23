@@ -18,9 +18,12 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "InputAction.h"
+#include "Kismet/GameplayStatics.h"
 #include "Net/UnrealNetwork.h"
 #include "Project_FPS.h"
 #include "ShooterWeapon.h"
+#include "Sound/SoundAttenuation.h"
+#include "Sound/SoundBase.h"
 #include "TimerManager.h"
 #include "UObject/SoftObjectPtr.h"
 
@@ -67,6 +70,10 @@ ABattleCharacter::ABattleCharacter()
 	WeaponComponent = CreateDefaultSubobject<UBattleWeaponComponent>(TEXT("Battle Weapon"));
 	WeaponComponent->SetupAttachment(RootComponent);
 
+	BattleAudioAttenuation = CreateDefaultSubobject<USoundAttenuation>(TEXT("BattleAudioAttenuation"));
+	BattleAudioAttenuation->Attenuation.AttenuationShapeExtents = FVector(250.0);
+	BattleAudioAttenuation->Attenuation.FalloffDistance = 1600.0f;
+
 	// 初始为正常行走速度。
 	if (UCharacterMovementComponent* Movement = GetCharacterMovement())
 	{
@@ -84,6 +91,15 @@ ABattleCharacter::ABattleCharacter()
 void ABattleCharacter::BeginPlay()
 {
 	Super::BeginPlay();
+
+	if (!IsNetMode(NM_DedicatedServer) && FootstepSound)
+	{
+		USkeletalMeshComponent* BodyMesh = GetMesh();
+		// OwnerNoSee hides the mesh from the first-person camera, so visibility must not gate foot poses.
+		BodyMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+		FootstepPoseHandle = BodyMesh->RegisterOnBoneTransformsFinalizedDelegate(
+			FOnBoneTransformsFinalizedMultiCast::FDelegate::CreateUObject(this, &ABattleCharacter::UpdateFootstepAudio));
+	}
 
 	// 订阅比赛阶段变化，阶段切换时重新评估移动能力（不依赖 Tick 轮询）。
 	if (UWorld* World = GetWorld())
@@ -184,13 +200,13 @@ void ABattleCharacter::RefreshLocalDeathState()
 	OnLocalDeathStateChanged.Broadcast();
 }
 
-void ABattleCharacter::ApplyDamageEntry(const FBattleShotResult& ShotResult)
+float ABattleCharacter::ApplyDamageEntry(const FBattleShotResult& ShotResult)
 {
 	// 1. 仅服务器执行
-	if (!HasAuthority()) return;
+	if (!HasAuthority()) return 0.0f;
 
 	// 2. 存活状态前置校验
-	if (!bIsAlive || CurrentHealth <= 0.0f) return;
+	if (!bIsAlive || CurrentHealth <= 0.0f) return 0.0f;
 
 	// 3. 规则决策：敌我过滤与重生保护。C++ 默认实现，Lua 可覆写。
 	const FDamageDecision Decision = DecideDamage(ShotResult);
@@ -198,7 +214,7 @@ void ABattleCharacter::ApplyDamageEntry(const FBattleShotResult& ShotResult)
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[F06] %s damage rejected: %s"),
 			*GetName(), *Decision.RejectReason);
-		return;
+		return 0.0f;
 	}
 
 	// F06-04：拒绝旧生命期的伤害结果（0 兼容旧调用）
@@ -206,7 +222,7 @@ void ABattleCharacter::ApplyDamageEntry(const FBattleShotResult& ShotResult)
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[F06] %s rejected stale-life damage (shot life %d, current %d)."),
 			*GetName(), ShotResult.VictimLifeId, LifeId.LifeIndex);
-		return;
+		return 0.0f;
 	}
 
 	// F06-03：记录致死来源（仅记录通过规则的有效伤害，不污染被拦截的伤害）
@@ -216,6 +232,7 @@ void ABattleCharacter::ApplyDamageEntry(const FBattleShotResult& ShotResult)
 	// 4. 权威扣血
 	const float PreviousHealth = CurrentHealth;
 	CurrentHealth = FMath::Clamp(CurrentHealth - ShotResult.FinalDamage, 0.0f, MaxHealth);
+	const float HealthRemoved = FMath::Max(0.0f, PreviousHealth - CurrentHealth);
 
 	UE_LOG(LogTemp, Warning, TEXT("[F06] %s took %.1f damage, HP: %.1f"), *GetName(), ShotResult.FinalDamage, CurrentHealth);
 
@@ -231,6 +248,7 @@ void ABattleCharacter::ApplyDamageEntry(const FBattleShotResult& ShotResult)
 	{
 		OnCurrentHealthChanged.Broadcast();
 	}
+	return HealthRemoved;
 }
 
 FDamageDecision ABattleCharacter::DecideDamage_Implementation(const FBattleShotResult& ShotResult) {
@@ -323,6 +341,13 @@ void ABattleCharacter::HandleDeath()
 		return;
 	}
 	bDeathEventBroadcasted = true;
+	const FVector DeathLocation = GetActorLocation();
+	const ABattleGameState* BattleGameState = GetWorld() ? GetWorld()->GetGameState<ABattleGameState>() : nullptr;
+	const int32 DeathRoundId = BattleGameState ? BattleGameState->GetRoundIdentity().RoundId : 0;
+	if (HasAuthority() && DeathRoundId > 0)
+	{
+		Multicast_DeathMoan(DeathRoundId, LifeId.LifeIndex, ++DeathAudioSequence, DeathLocation);
+	}
 
 	// 2. 日志
 	UE_LOG(LogTemp, Warning, TEXT("[F06] %s has died. Killer=%s Source=%s"),
@@ -341,14 +366,7 @@ void ABattleCharacter::HandleDeath()
 	DeathEvent.Victim = this;
 	DeathEvent.Killer = LastKiller;
 	DeathEvent.DamageSource = LastDamageSource;
-
-	if (const UWorld* World = GetWorld())
-	{
-		if (const ABattleGameState* GS = World->GetGameState<ABattleGameState>())
-		{
-			DeathEvent.RoundId = GS->GetRoundIdentity().RoundId;
-		}
-	}
+	DeathEvent.RoundId = DeathRoundId;
 
 	OnBattleCharacterDied.Broadcast(DeathEvent);
 
@@ -844,18 +862,118 @@ void ABattleCharacter::Server_Fire_Implementation(
 
 	UE_LOG(LogTemp, Warning, TEXT("Server_Fire: Fired! Ammo: %d"), WeaponComponent->GetMagazineAmmo());
 
-	// 16. 表现通知（本阶段仅日志）。
-	Multicast_FireEffect(ShotId, FVector_NetQuantize(GetActorLocation()));
-
-	// 17. 留给 F05-04 的射线检测与伤害提交。
-	PerformAuthoritativeShot(ShotId, AimViewOrigin, AimViewDir);
+	const AShooterWeapon* Weapon = WeaponComponent->GetCurrentWeapon();
+	USkeletalMeshComponent* WorldWeaponMesh = Weapon->GetThirdPersonMesh();
+	const FVector MuzzleLocation = WorldWeaponMesh->GetSocketLocation(Weapon->GetMuzzleSocketName());
+	const bool bDamagedEnemy = PerformAuthoritativeShot(ShotId, AimViewOrigin, AimViewDir);
+	Multicast_FireEffect(ClientRoundId, ClientLifeId, ShotId, MuzzleLocation, bDamagedEnemy);
 }
 
-void ABattleCharacter::Multicast_FireEffect_Implementation(int32 ShotId, FVector_NetQuantize MuzzleLocation)
+bool ABattleCharacter::IsCurrentAudioEvent(int32 RoundId, int32 LifeIndex) const
 {
-	// TODO(F05-04): 播放枪口、声音与开火动画；远端表现按 ShotId 去重。
-	UE_LOG(LogProject_FPS, Log, TEXT("%s: fire effect ShotId=%d at %s (local=%s)"),
-		*GetName(), ShotId, *MuzzleLocation.ToString(), IsLocallyControlled() ? TEXT("yes") : TEXT("no"));
+	const ABattleGameState* BattleGameState = GetWorld() ? GetWorld()->GetGameState<ABattleGameState>() : nullptr;
+	return !IsNetMode(NM_DedicatedServer) && !IsActorBeingDestroyed()
+		&& BattleGameState && RoundId > 0 && BattleGameState->GetRoundIdentity().RoundId == RoundId
+		&& LifeIndex > 0 && LifeId.LifeIndex == LifeIndex
+		&& (!IsLocallyControlled() || (GetController() && GetController()->GetPawn() == this));
+}
+
+void ABattleCharacter::PlayBattleSound(USoundBase* Sound, const FVector& Location, float OwnerVolume, float RemoteVolume) const
+{
+	if (!Sound)
+	{
+		return;
+	}
+
+	if (IsLocallyControlled() && OwnerVolume > 0.0f)
+	{
+		UGameplayStatics::PlaySound2D(this, Sound, OwnerVolume);
+		return;
+	}
+
+	// World sounds keep their captured position and are independent of this Pawn's lifetime.
+	UGameplayStatics::PlaySoundAtLocation(this, Sound, Location, RemoteVolume, 1.0f, 0.0f, BattleAudioAttenuation);
+}
+
+void ABattleCharacter::Multicast_FireEffect_Implementation(int32 RoundId, int32 LifeIndex, int32 ShotId,
+	FVector_NetQuantize MuzzleLocation, bool bDamagedEnemy)
+{
+	if (!IsCurrentAudioEvent(RoundId, LifeIndex))
+	{
+		return;
+	}
+	if (LastAudibleShotRound == RoundId && LastAudibleShotLife == LifeIndex && ShotId <= LastAudibleShotId)
+	{
+		return;
+	}
+	LastAudibleShotRound = RoundId;
+	LastAudibleShotLife = LifeIndex;
+	LastAudibleShotId = ShotId;
+
+	if (const UBattleWeaponDefinition* Definition = GetWeaponDefinition())
+	{
+		PlayBattleSound(bDamagedEnemy ? Definition->HeavyShotSound.Get() : Definition->LightShotSound.Get(),
+			MuzzleLocation, 0.75f, 0.9f);
+	}
+	UE_LOG(LogProject_FPS, Verbose, TEXT("%s: fire audio Round=%d Life=%d Shot=%d Heavy=%d"),
+		*GetName(), RoundId, LifeIndex, ShotId, bDamagedEnemy);
+}
+
+void ABattleCharacter::Multicast_DeathMoan_Implementation(int32 RoundId, int32 LifeIndex, int32 DeathSequence,
+	FVector_NetQuantize DeathLocation)
+{
+	if (IsCurrentAudioEvent(RoundId, LifeIndex) && DeathSequence > LastAudibleDeathSequence)
+	{
+		LastAudibleDeathSequence = DeathSequence;
+		PlayBattleSound(DeathMoanSound, DeathLocation, 0.8f, 1.0f);
+		UE_LOG(LogProject_FPS, Verbose, TEXT("%s: death audio Round=%d Life=%d Sequence=%d"),
+			*GetName(), RoundId, LifeIndex, DeathSequence);
+	}
+}
+
+void ABattleCharacter::UpdateFootstepAudio()
+{
+	const UCharacterMovementComponent* Movement = GetCharacterMovement();
+	const ABattleGameState* BattleGameState = GetWorld() ? GetWorld()->GetGameState<ABattleGameState>() : nullptr;
+	if (!FootstepSound || IsBattleDead() || !Movement->IsMovingOnGround()
+		|| Movement->Velocity.SizeSquared2D() < FMath::Square(25.0)
+		|| !BattleGameState || !PhaseAllowsMoveOrAttack(BattleGameState->GetMatchPhase()))
+	{
+		bLeftFootLifted = false;
+		bRightFootLifted = false;
+		return;
+	}
+
+	static const FName LeftFoot(TEXT("foot_l"));
+	static const FName RightFoot(TEXT("foot_r"));
+	const USkeletalMeshComponent* BodyMesh = GetMesh();
+	if (BodyMesh->GetBoneIndex(LeftFoot) == INDEX_NONE || BodyMesh->GetBoneIndex(RightFoot) == INDEX_NONE)
+	{
+		return;
+	}
+
+	// Use the blended locomotion pose, including off-screen proxies, with one trigger per lift/plant cycle.
+	const FVector LeftPosition = BodyMesh->GetSocketTransform(LeftFoot, RTS_Component).GetLocation();
+	const FVector RightPosition = BodyMesh->GetSocketTransform(RightFoot, RTS_Component).GetLocation();
+	const double LeftHeight = LeftPosition.Z - RightPosition.Z;
+	const auto CheckPlant = [this, BodyMesh](const FVector& FootPosition, double RelativeHeight, bool& bLifted)
+	{
+		if (RelativeHeight >= 6.0)
+		{
+			bLifted = true;
+		}
+		else if (bLifted && RelativeHeight <= 2.0)
+		{
+			bLifted = false;
+			const FVector Location = BodyMesh->GetComponentTransform().TransformPosition(FootPosition);
+			const float Volume = IsLocallyControlled() ? 0.55f : 0.7f;
+			UGameplayStatics::PlaySoundAtLocation(this, FootstepSound, Location, Volume, 1.0f, 0.0f,
+				BattleAudioAttenuation);
+			UE_LOG(LogProject_FPS, VeryVerbose, TEXT("%s: footstep at %s"), *GetName(), *Location.ToString());
+		}
+	};
+	CheckPlant(LeftPosition, LeftHeight, bLeftFootLifted);
+	CheckPlant(RightPosition, -LeftHeight, bRightFootLifted);
 }
 
 FVector ABattleCharacter::GetServerShotOrigin() const
@@ -881,12 +999,12 @@ FVector ABattleCharacter::GetServerShotDirection() const
 	return GetActorForwardVector();
 }
 
-void ABattleCharacter::PerformAuthoritativeShot(int32 ShotId, const FVector& ViewOrigin, const FVector& ViewDir)
+bool ABattleCharacter::PerformAuthoritativeShot(int32 ShotId, const FVector& ViewOrigin, const FVector& ViewDir)
 {
 	// 执行端保护：本函数只在服务器侧有效。
 	if (!HasAuthority())
 	{
-		return;
+		return false;
 	}
 
 	// 客户端瞄准参数仅作参考，不参与命中判定；此处只记录偏差供诊断。
@@ -925,7 +1043,7 @@ void ABattleCharacter::PerformAuthoritativeShot(int32 ShotId, const FVector& Vie
 	if (!bHit)
 	{
 		UE_LOG(LogTemp, Warning, TEXT("PerformShot ShotId=%d: no hit (range %.0f)"), ShotId, MaxRange);
-		return;
+		return false;
 	}
 
 	ABattleCharacter* HitCharacter = Cast<ABattleCharacter>(Hit.GetActor());
@@ -934,7 +1052,7 @@ void ABattleCharacter::PerformAuthoritativeShot(int32 ShotId, const FVector& Vie
 		// 命中环境或非战斗对象：本阶段不产生伤害。
 		UE_LOG(LogTemp, Warning, TEXT("PerformShot ShotId=%d: hit non-battle actor %s at %s"),
 			ShotId, *GetNameSafe(Hit.GetActor()), *Hit.ImpactPoint.ToString());
-		return;
+		return false;
 	}
 
 	Result.Victim = HitCharacter;
@@ -942,12 +1060,10 @@ void ABattleCharacter::PerformAuthoritativeShot(int32 ShotId, const FVector& Vie
 	const ABattlePlayerState* ShooterPlayerState = GetPlayerState<ABattlePlayerState>();
 	const ABattlePlayerState* VictimPlayerState = HitCharacter->GetPlayerState<ABattlePlayerState>();
 
-	// TeamId 仅用于日志核对；友军过滤属 F06-02，本阶段不做拦截。
+	// F06 still decides whether damage is allowed. Teams here only classify the sound.
 	const int32 ShooterTeam = ShooterPlayerState ? static_cast<int32>(ShooterPlayerState->GetTeam()) : 0;
 	const int32 VictimTeam = VictimPlayerState ? static_cast<int32>(VictimPlayerState->GetTeam()) : 0;
 
-	// LifeId 待 F06 生成；当前恒为 0。
-	// TODO(F06): 填充 Result.VictimLifeId = HitCharacter 的当前生命期序号。
 	Result.VictimLifeId = HitCharacter->GetLifeId().LifeIndex;
 
 	UE_LOG(LogTemp, Warning,
@@ -955,11 +1071,9 @@ void ABattleCharacter::PerformAuthoritativeShot(int32 ShotId, const FVector& Vie
 		ShotId, Result.RoundId, *GetNameSafe(HitCharacter), ShooterTeam, VictimTeam,
 		Result.FinalDamage, *Hit.ImpactPoint.ToString(), *Result.HitBoneName.ToString());
 
-	// F06-01: 提交至统一伤害入口
-	if (IsValid(Result.Victim.Get()))
-	{
-		Result.Victim->ApplyDamageEntry(Result);
-	}
+	const bool bEnemy = ShooterTeam != 0 && VictimTeam != 0 && ShooterTeam != VictimTeam;
+	const float HealthRemoved = HitCharacter->ApplyDamageEntry(Result);
+	return bEnemy && HealthRemoved > 0.0f;
 }
 
 //~End F05-03
@@ -968,6 +1082,12 @@ void ABattleCharacter::PerformAuthoritativeShot(int32 ShotId, const FVector& Vie
 
 void ABattleCharacter::EndPlay(EEndPlayReason::Type EndPlayReason)
 {
+	if (FootstepPoseHandle.IsValid())
+	{
+		GetMesh()->UnregisterOnBoneTransformsFinalizedDelegate(FootstepPoseHandle);
+		FootstepPoseHandle.Reset();
+	}
+
 	// 解绑阶段变化，避免角色销毁后旧回调。
 	if (BoundGameState)
 	{

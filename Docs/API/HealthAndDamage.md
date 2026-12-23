@@ -11,10 +11,11 @@
 
 ## 2. 接口定义
 ### `ApplyDamageEntry`
-- **函数签名**：`void ApplyDamageEntry(const FBattleShotResult& ShotResult)`
+- **函数签名**：`float ApplyDamageEntry(const FBattleShotResult& ShotResult)`
 - **执行端**：仅服务器。
 - **职责**：从命中角色的生命扣减 `FinalDamage`，将结果限制在 `[0, MaxHealth]`。通过 `DecideDamage` 后记录本次致伤来源（`LastKiller`／`LastDamageSource`，被拦截的伤害不记录）；拒绝 `ShotResult.VictimLifeId != 0` 且不等于当前 `LifeId.LifeIndex` 的旧生命期伤害。首次归零时将 `bIsAlive` 设为 `false`，调用 `HandleDeath` 停止角色能力、中断换弹并广播死亡事件。
 - **前置条件**：调用方在服务器确认 `Result.Victim` 有效后，将结果提交给该角色。入口在非权威端或角色已死亡时直接返回。
+- **返回值**：本次提交实际扣除的生命值，在死亡委托和血量通知前计算。拒绝、无扣减或非权威调用时返回 `0`。致死伤害返回归零前剩余的生命值。原有调用可忽略返回值。步枪的后置表现通知用此结果和敌我关系选择[枪声](BattleAudio.md#开火)。
 
 ### `DecideDamage`
 - **函数签名**：`FDamageDecision DecideDamage(const FBattleShotResult& ShotResult)`（`BlueprintNativeEvent`）

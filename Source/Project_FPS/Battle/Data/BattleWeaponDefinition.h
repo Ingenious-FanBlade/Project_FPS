@@ -9,6 +9,7 @@
 class AShooterWeapon;
 class UAnimInstance;
 class UAnimMontage;
+class USoundBase;
 
 /**
  * 步枪配置数据资产（F05-01）。
@@ -63,6 +64,12 @@ public:
 #pragma endregion Combat
 
 #pragma region Presentation
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Battle Weapon|Audio")
+	TObjectPtr<USoundBase> LightShotSound;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Battle Weapon|Audio")
+	TObjectPtr<USoundBase> HeavyShotSound;
 
 	/** 要生成的武器 Actor 类，通常指向模板武器蓝图（如 BP_ShooterWeapon_Rifle）。仅服务器在装备时加载。 */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Battle Weapon|Presentation")

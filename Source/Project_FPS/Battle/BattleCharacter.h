@@ -15,6 +15,8 @@ class UBattleWeaponComponent;
 class UBattleWeaponDefinition;
 class UInputAction;
 class UInputComponent;
+class USoundAttenuation;
+class USoundBase;
 struct FBattleShotResult;
 
 /**
@@ -101,6 +103,12 @@ protected:
 	/** 出生装备的武器配置。为空时不发枪。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Battle|Weapon")
 	TObjectPtr<UBattleWeaponDefinition> WeaponDefinition;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Battle|Audio")
+	TObjectPtr<USoundBase> FootstepSound;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Battle|Audio")
+	TObjectPtr<USoundBase> DeathMoanSound;
 
 	/** 武器组件：持有当前武器与权威弹药。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle|Weapon")
@@ -269,9 +277,10 @@ public:
 	 * 负责存活校验、规则决策与权威扣血。
 	 *
 	 * @param ShotResult 由 F05-04 射线解析后构造的命中结果
+	 * @return 本次提交实际扣除的生命值。
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Battle|Health")
-	void ApplyDamageEntry(const FBattleShotResult& ShotResult);
+	float ApplyDamageEntry(const FBattleShotResult& ShotResult);
 
 	/** 返回当前生命值（只读）。 */
 	UFUNCTION(BlueprintPure, Category = "Battle|Health")
@@ -376,9 +385,10 @@ public:
 	/** Server_Fire 的参数合法性检查。返回 false 会断连接，因此只拦截明显非法值。 */
 	bool Server_Fire_Validate(int32 ClientRoundId, int32 ClientLifeId, int32 ShotId, FVector_NetQuantize AimViewOrigin, FVector_NetQuantizeNormal AimViewDir);
 
-	/** 开火成功的表现通知。本阶段仅记录日志，待 F05-04／F05-02 接入表现。 */
-	UFUNCTION(NetMulticast, Unreliable)
-	void Multicast_FireEffect(int32 ShotId, FVector_NetQuantize MuzzleLocation);
+	/** 权威射击与伤害结算完成后发送，相关客户端据此播放一次枪声。 */
+	UFUNCTION(NetMulticast, Reliable)
+	void Multicast_FireEffect(int32 RoundId, int32 LifeIndex, int32 ShotId,
+		FVector_NetQuantize MuzzleLocation, bool bDamagedEnemy);
 
 	//~End F05-03
 
@@ -418,8 +428,32 @@ protected:
 	/** 返回服务器世界时间（秒）。 */
 	double GetServerTimeSeconds() const;
 
-	/** 完成开火后的权威射击处理。执行端：仅服务器。实现射线检测，伤害提交待 F06。 */
-	virtual void PerformAuthoritativeShot(int32 ShotId, const FVector& ViewOrigin, const FVector& ViewDir);
+	/** 服务器执行射线检测和伤害提交，敌方实际扣血时返回 true。 */
+	virtual bool PerformAuthoritativeShot(int32 ShotId, const FVector& ViewOrigin, const FVector& ViewDir);
+
+private:
+
+	UFUNCTION(NetMulticast, Reliable)
+	void Multicast_DeathMoan(int32 RoundId, int32 LifeIndex, int32 DeathSequence,
+		FVector_NetQuantize DeathLocation);
+
+	bool IsCurrentAudioEvent(int32 RoundId, int32 LifeIndex) const;
+	void PlayBattleSound(USoundBase* Sound, const FVector& Location, float OwnerVolume, float RemoteVolume) const;
+	void UpdateFootstepAudio();
+
+	UPROPERTY()
+	TObjectPtr<USoundAttenuation> BattleAudioAttenuation;
+
+	FDelegateHandle FootstepPoseHandle;
+	int32 LastAudibleShotRound = 0;
+	int32 LastAudibleShotLife = 0;
+	int32 LastAudibleShotId = -1;
+	int32 DeathAudioSequence = 0;
+	int32 LastAudibleDeathSequence = 0;
+	bool bLeftFootLifted = false;
+	bool bRightFootLifted = false;
+
+protected:
 
 	/** 返回服务器侧射线起点，不采用客户端坐标。 */
 	FVector GetServerShotOrigin() const;
