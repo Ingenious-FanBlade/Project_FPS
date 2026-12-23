@@ -164,7 +164,7 @@
 
 ### 7.1 实现状态
 
-- 已实现：`Server_Fire` 请求入口、14 项校验链、权威扣弹、`Multicast_FireEffect` 表现通知（当前仅日志）、服务器射线查询。
+- 已实现：`Server_Fire` 请求入口、14 项校验链、权威扣弹、服务器射线查询与判伤后的 `Multicast_FireEffect` 枪声通知。
 - 权威存活校验已接入。LifeId 校验待 F06-04。
 - 执行端：`Server_Fire` 只在服务器执行；`Multicast_FireEffect` 在服务器与所有客户端执行。
 
@@ -191,14 +191,16 @@
 - 权限：仅拥有者角色可提交；调用方必须是该 Pawn 的拥有者客户端。
 - 校验函数 `Server_Fire_Validate` 只拦截会导致服务器异常的值（负数、NaN、超大坐标）；返回 `false` 会断开连接，因此行为级拒绝不使用它。
 
-#### `Multicast_FireEffect`（不可靠 NetMulticast）
+#### `Multicast_FireEffect`（可靠 NetMulticast）
 
 | 参数 | 类型 | 含义 |
 | --- | --- | --- |
-| `ShotId` | `int32` | 供拥有者客户端去重，避免本地预测与服务器事件重复播放 |
-| `MuzzleLocation` | `FVector_NetQuantize` | 开火位置（当前为角色位置，F05-04 接入枪口 socket） |
+| `RoundId`、`LifeIndex` | `int32` | 开火时的轮次与开枪 Pawn 的生命序号 |
+| `ShotId` | `int32` | 已接受的单发序号，相关接收端按轮次和生命期去重 |
+| `MuzzleLocation` | `FVector_NetQuantize` | 服务器记录的第三人称武器枪口世界位置，单位 cm |
+| `bDamagedEnemy` | `bool` | 本发使敌方角色实际损失生命时为真 |
 
-当前实现只输出 `LogProject_FPS` 日志；表现接入属 F05-04／F05-02。
+已连线的相关客户端消费本次枪声事件；Dedicated Server 不播放。不存在持久快照或迟加入补发。
 
 #### 调试命令（仅非 Shipping 构建）
 
@@ -239,7 +241,7 @@
 
 第 11 步放在射速之后、去重之前，**不消耗 ShotId 编号**；冲刺规则见[角色移动与行为限制](CharacterMovement.md)。
 
-全部通过后依次：`RecordAcceptedShot(ShotId, ServerTime)` → `Multicast_FireEffect` → `PerformAuthoritativeShot`。
+全部通过后依次执行 `RecordAcceptedShot(ShotId, ServerTime)` → `PerformAuthoritativeShot` → `Multicast_FireEffect`。
 
 - 射速校验使用 `World->GetTimeSeconds()`（服务器世界时间），与比赛计时基准分离；依据[服务端设计](../Design/03-server.md#7-频率与运行预算)"输入限流与武器射速规则分别负责请求预算和玩法条件，不互相替代"。
 - 拒绝日志使用 `Verbose` 级别，避免高频请求影响性能；不计入玩法统计。
@@ -282,9 +284,9 @@
 
 ### 7.6 `PerformAuthoritativeShot` 调用点
 
-`ABattleCharacter::PerformAuthoritativeShot(int32 ShotId, const FVector& ViewOrigin, const FVector& ViewDir)`：
+`ABattleCharacter::PerformAuthoritativeShot(int32 ShotId, const FVector& ViewOrigin, const FVector& ViewDir) -> bool`：
 
-- `protected virtual`，在校验链全部通过、完成扣弹与 `Multicast_FireEffect` 之后调用一次。
+- `protected virtual`，完成扣弹后、广播表现前调用一次。敌方实际扣血时返回 `true`。
 - F05-04 在此实现射线检测；**不修改 RPC 签名、不修改校验链**。详见第 8 节。
 
 ## 8. F05-04 射线命中与反馈
@@ -342,7 +344,7 @@
 
 ### 8.6 反馈
 
-`Multicast_FireEffect` 当前在服务器解析射线之前广播，只记录开火日志。拥有者的第一人称开火动画由本地输入流程播放，远端开火动画、枪口和声音表现待接入。`ApplyDamageEntry` 返回 `void`，当前没有发给开枪方的扣血确认。F05-04 需要在 F06 实际扣血后仅通知开枪方，携带 `RoundId`、开枪 Pawn／LifeId 和 `ShotId` 供拥有者过滤与去重。致死扣血也要发出确认。F09-03 HUD 接入点见[战斗 HUD](BattleHUD.md#11-f09-03-正式-battle-反馈)。
+`Multicast_FireEffect` 在权威伤害结算后选择[枪声](BattleAudio.md#开火)。拥有者第一人称开火动画沿用本地输入流程。远端开火动画和枪口特效待接入，命中指示仍见[战斗 HUD](BattleHUD.md#11-f09-03-正式-battle-反馈)。
 
 ## 9. F05-05 换弹与中断
 
@@ -514,7 +516,7 @@ M1／S3 阶段规则由 C++ 实现。Lua 规则接入点（开火、换弹、伤
 | 死亡触发的换弹中断 | 未实现；`InterruptReload` 已提供，待 F06 调用 |
 | 阶段离开 `InProgress` 时的换弹中断 | **已实现**（见第 9.5 节）；联机行为待验证，正式结算流转待 M2 接入 |
 | 存活校验（F06） | 开火已校验权威 `bIsAlive`；换弹仍使用存活占位 |
-| `Multicast_FireEffect` 的实际表现 | 当前仅日志，无声音／动画／枪口效果 |
+| `Multicast_FireEffect` 的实际表现 | 已接入轻／重枪声；远端动画与枪口特效待接入 |
 | `Multicast_ReloadEffect` 的实际表现 | 当前仅日志，无换弹动作 |
 | 武器 Actor 自身是否复制 | 默认 `BP_ShooterWeapon_Rifle` 已开启复制，客户端使用其第三人称网格读取左手握点。权威弹药由角色武器组件复制 |
 | 数据资产实例 | 需在编辑器创建（C++ 类无默认资产） |

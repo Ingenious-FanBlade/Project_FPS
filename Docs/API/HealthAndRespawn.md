@@ -65,7 +65,7 @@
 - 两个属性各自的 RepNotify 都重新评估本地死亡状态。Listen Server 本地角色由权威写入路径同步，拥有者接管时重新读取已有快照。清理按当前 Pawn 的本地状态边沿执行一次。恢复需同时满足存活位为真且血量已离开零。原有 `OnCurrentHealthChanged` 的广播语义不变。
 - 进入死亡时清除连发计时器、停止第一人称开火和换弹动画、丢弃待消费的移动输入并结束跳跃和冲刺预测。C++ 本地无参委托 `OnLocalDeathStateChanged` 在状态边沿广播，Controller 据此刷新当前 Pawn 的死亡提示与换弹 HUD，并清除上一帧积累的视角输入。解绑旧 Pawn 时移除订阅，销毁 Pawn 输入组件时清除 Lua 连发计时器。
 - 接收死亡快照的客户端用同一状态驱动第三人称表现。使用兼容骨骼和动画蓝图的 Battle 身体网格播放现有 `MM_Death_Front_01` 一次并保持末帧。同一 Pawn 调试复活时恢复原动画蓝图。倒地动画只改变身体表现，角色碰撞和比赛规则由既有实现处理。动画通过软路径载入，其资源目录登记在 `Config/DefaultGame.ini` 的 Cook 列表中。
-- 服务器权威 `HandleDeath`：置 `bDeathEventBroadcasted` 幂等守卫 → 记日志（含 Killer/Source）→ `DisableCharacterOnDeath`（服务器 `DisableMovement`、本地 `DisableInput`、取消冲刺与预测）→ `InterruptReload("Death")` → 构造并广播 `FBattleDeathEvent`（`Victim`/`Killer`/`DamageSource`/`RoundId`，`RoundId` 取自 `ABattleGameState::GetRoundIdentity().RoundId`）→ `RefreshLocalDeathState` → `NotifyCharacterDied`（F06-04 重生调度）。`HandleDeath` 仅服务器调用。
+- 服务器权威 `HandleDeath`：置 `bDeathEventBroadcasted` 幂等守卫 → 采集位置并发送[死亡呻吟](BattleAudio.md#死亡) → 记日志（含 Killer/Source）→ `DisableCharacterOnDeath` → `InterruptReload("Death")` → 构造并广播 `FBattleDeathEvent`（`Victim`/`Killer`/`DamageSource`/`RoundId`）→ `RefreshLocalDeathState` → `NotifyCharacterDied`（F06-04 重生调度）。`RoundId` 取自当前 `ABattleGameState`。
 - 致死来源在 `ApplyDamageEntry` 通过 `DecideDamage` 后记录（`LastKiller`、`LastDamageSource`），被拦截的伤害不记录；字段不复制，仅服务器侧有效，客户端通过死亡事件载荷消费。
 - `DebugReviveSelf` 原地复活时重置 `bDeathEventBroadcasted`、`LastKiller`、`LastDamageSource`，保证同一角色二次死亡可再次广播。`BeginPlay` 服务器段显式重置上述字段作为兜底。
 - `BattleTestRevive` 恢复同一 Pawn 的存活与生命快照。重新按键时继续检查比赛阶段、菜单和武器。服务端正式死亡事件与生命期去重已由 F06-03 接入；计分（F08）待对应任务接入。
