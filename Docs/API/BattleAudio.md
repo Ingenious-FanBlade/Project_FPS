@@ -6,10 +6,39 @@
 | --- | --- | --- |
 | `FootstepSound` | 角色类默认值 → Battle → Audio | `/Game/Battle/Audio/footstep_normal` |
 | `DeathMoanSound` | 角色类默认值 → Battle → Audio | `/Game/Battle/Audio/dyingmoan_male` |
+| `DamagedSound` | 角色类默认值 → Battle → Audio | 未导入（待资产赋值） |
+| `HitConfirmSound` | 角色类默认值 → Battle → Audio | 未导入（待资产赋值） |
 | `LightShotSound` | DA_Rifle → Battle Weapon → Audio | `/Game/Battle/Audio/shoot_light` |
 | `HeavyShotSound` | DA_Rifle → Battle Weapon → Audio | `/Game/Battle/Audio/shoot_heavy` |
+| `ReloadStartSound` | DA_Rifle → Battle Weapon → Audio | 未导入（待资产赋值） |
+| `ReloadEndSound` | DA_Rifle → Battle Weapon → Audio | 未导入（待资产赋值） |
+| `DryFireSound` | DA_Rifle → Battle Weapon → Audio | 未导入（待资产赋值） |
 
 字段接受可空的 `USoundBase` 引用。每条素材只保留一份 Sound Wave，由拥有者和远端共同使用。拥有者从自己脚下听脚步，枪声与呻吟使用近身音量。远端使用世界位置和 3D 衰减，内半径默认 250 cm，衰减距离 1600 cm。专用服务器只结算和发送事件。
+
+## 换弹（F05-05）
+
+- 复用既有不可靠 `Multicast_ReloadEffect(ReloadRequestId, bStarted, ServerStartTime)`，无新增 RPC。`bStarted == true` 播放 `ReloadStartSound`，`bStarted == false` 播放 `ReloadEndSound`（含完成与中断）。
+- 每个 Pawn 分别记录 `LastReloadStartSoundRequestId`、`LastReloadEndSoundRequestId`（初始 `INDEX_NONE`），仅当 `ReloadRequestId` 与对应记录不同时播放；同一 `ReloadRequestId` 的开始音与结束音互不抑制。字段为空时静默不播放。
+- 保护条件只排除 `NM_DedicatedServer`：拥有者（含 Listen Server 主机）本地 2D 播放，远端客户端 3D 衰减播放，Dedicated Server 不播放。
+
+## 受击与命中确认（F05-04 / F06-01）
+
+- `DamagedSound`：仅在 `IsLocallyControlled()` 且本地生命值较上一次记录下降时以本地 2D 播放。非权威端经 `OnRep_CurrentHealth` 比较缓存的前值；Listen Server 主机在权威伤害入口比较 `PreviousHealth` 与当前血量。非拥有者客户端即使收到血量变化通知也不播放；保护期、友军、零伤害和拒绝伤害不触发。Dedicated Server 不播放，Listen Server 主机作为本地玩家正常播放。
+- `HitConfirmSound`：服务器在敌方角色实际扣血后经可靠 `Client_NotifyHitConfirmed` 只发给射手本地客户端；客户端 `Client_NotifyHitConfirmed_Implementation` 在本地控制器角色上直接以 2D 播放 `HitConfirmSound`，再调用 `ABattlePlayerController::UpdateBattleHUDHitConfirmed()` 刷新 HUD。受害者与其他客户端不接收，不广播。
+- `Client_NotifyHitConfirmed` RPC（定义于 `ABattleCharacter`，**Reliable Client RPC**，无参数）：仅有服务器在 `PerformAuthoritativeShot` 确认敌方角色实际扣血（`HealthRemoved > 0`）后调用一次；不向受害者或其他客户端广播。客户端实现先检查 `IsLocallyControlled()` 与 `NM_DedicatedServer`，无 Pawn、非本地控制器或当前 Pawn 不是射手时不播放。仅触发本地 2D 音效与 HUD 命中标记，不修改生命、弹药、比分等权威状态。
+- 共享衰减与空值静默策略同上。
+
+## 干火（F05-03）
+
+- 真实左键开火走 `Content/Script/Client/Characters/BP_BattleCharacter.lua` 的 `FirePressed` → `tryFire`。当 `GetMagazineAmmo() <= 0` 时，本地先调用 C++ 暴露的 `UFUNCTION(BlueprintCallable) PlayDryFireSound()`；`Server_Fire` 请求本身另设 0.15 秒本地冷却（`NextEmptyFireRequestTime`），仍由服务器按 `NoAmmo` 拒绝，避免按住左键时无效请求刷屏。弹匣非空时保持原射速冷却逻辑。
+- 纯本地 2D 表现：不发送 RPC、不广播，服务器不播放。`PlayDryFireSound` 内置 0.15 秒本地冷却（`LastDryFireSoundTime`），且只排除 `NM_DedicatedServer`，Listen Server 主机作为本地玩家可听到自己的干火音。字段为空时静默。
+- 需要 `UBattleWeaponComponent::GetMagazineAmmo()` 对 Lua 可访问（已为 `UFUNCTION(BlueprintPure)`）。
+
+## 未实现项
+
+- 跳跃、落地、换弹中途等其余音效未实现。F07 可破坏、F10 环境音等仍需后续接入。
+- 远端（第三人称）换弹动画与进度插值属 F05-02，尚未接入。
 
 ## 脚步
 
@@ -31,5 +60,6 @@
 - UE 5.8.4 的 `Project_FPSEditor Win64 Development` 构建通过。Editor 命令行保存配置后，新进程读回四份 Sound Wave 引用，并确认正式步枪第三人称网格上存在 `Muzzle` 插槽。
 - `python Build/CI/check_repository.py` 通过，检查了 104 个文本文件与 3 份 Lua 脚本。
 - `Lvl_FirstPerson` 监听服务器加一个客户端的无音频 PIE 日志显示，行走期间两端各触发三次脚步，停下及起跳后没有新增触发。主机落空触发一次轻枪声，同帧其余三发被限流且未触发。用游戏世界计时器驱动的两次死亡分别属于生命期 1 和 2，每次两端各触发一次。枪声的远端投递和重枪声仍待用正常输入验收。
-- 实机待验证：用正式 `Lvl_FirstPerson` 双客户端 PIE 检查行走、冲刺、停走、起跳、双端听感和方向。枪声覆盖打墙、保护期、友军、实际扣血、致死、连发和拒绝开火。死亡覆盖销毁、重生再次死亡、迟加入和换轮。
+  - 实机待验证：用正式 `Lvl_FirstPerson` 双客户端 PIE 检查行走、冲刺、停走、起跳、双端听感和方向。枪声覆盖打墙、保护期、友军、实际扣血、致死、连发和拒绝开火；空弹按住左键时请求限速 0.15 秒。死亡覆盖销毁、重生再次死亡、迟加入和换轮。
 - 联调日志可用 `Log LogProject_FPS VeryVerbose` 查看脚步位置，以及枪声的 `Round/Life/Shot/Heavy` 和呻吟的 `Round/Life/Sequence`。
+- 本次音频 P0 新增的换弹开始/结束、受击、命中确认、干火音效：代码已接入，**未执行编译与 PIE 验证**。待验证项：双客户端 PIE 检查换弹开始/结束音、同一 `ReloadRequestId` 开始音不抑制结束音、中断/死亡时结束音只播一次；非拥有者客户端不播受击音与干火音；干火 0.15 秒冷却且仍被服务器 `NoAmmo` 拒绝；Listen Server 主机能听到自己的换弹/受击/干火音；Dedicated Server 不播放；命中确认音只在射手本地触发；五份新 Sound Wave 在 `DA_Rifle` / `BP_BattleCharacter` 赋值后重新打开确认已保存并随资产复制。
