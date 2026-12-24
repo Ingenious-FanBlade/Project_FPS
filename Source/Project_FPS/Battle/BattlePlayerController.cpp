@@ -345,6 +345,7 @@ void ABattlePlayerController::UpdateBattleHUDReload(bool bIsReloading, float Nor
 
 void ABattlePlayerController::UpdateBattleHUDHitConfirmed()
 {
+	// 命中确认音由射手角色的本地回调播放，PC 只负责刷新本地 HUD。
 	EnsureBattleHUD();
 	if (IsValid(BattleHUD))
 	{

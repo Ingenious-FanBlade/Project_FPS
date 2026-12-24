@@ -62,6 +62,9 @@
 | `FiringMontage` | `TSoftObjectPtr<UAnimMontage>` | 空 | 预留的开火蒙太奇配置。当前第一人称开火直接引用 `FP_Rifle_Shoot_Montage` |
 | `FirstPersonWeaponSocket` | `FName` | `HandGrip_R` | 第一人称挂接插槽 |
 | `ThirdPersonWeaponSocket` | `FName` | `HandGrip_R` | 第三人称挂接插槽 |
+| `ReloadStartSound` | `TObjectPtr<USoundBase>` | 空（静默） | 换弹开始音效，F05-05 经 `Multicast_ReloadEffect` 播放 |
+| `ReloadEndSound` | `TObjectPtr<USoundBase>` | 空（静默） | 换弹结束／中断音效，F05-05 经 `Multicast_ReloadEffect` 播放 |
+| `DryFireSound` | `TObjectPtr<USoundBase>` | 空（静默） | 空枪干火音效，仅拥有者本地 2D 播放（F05-03） |
 
 ### 3.3 方法
 
@@ -137,7 +140,8 @@
 | --- | --- | --- |
 | F05-02 | `BP_BattleCharacter.lua` 的 `FirePressed`、`FireReleased`、`ReloadPressed` | 本地开火输入和第一人称动画已接入，双客户端画面待验证。第三人称步枪左手握持 IK 已接入 |
 | F05-03 | `Server_Fire`、权威弹药校验与扣减、ShotId 去重 | 已实现；LifeId 校验待 F06 |
-| F05-04 | 服务器射线、`FBattleShotResult`、拥有者弹药 HUD 刷新 | 射线、命中目标扣血与弹药 HUD 已实现；开枪方的实际扣血确认待接入 |
+| F05-04 | 服务器射线、`FBattleShotResult`、拥有者弹药 HUD 刷新 | 射线、命中目标扣血、弹药 HUD 与开枪方命中确认已实现；双端 PIE 待验证 |
+| F05-04 命中确认 | 服务器 `PerformAuthoritativeShot` → 可靠 `Client_NotifyHitConfirmed`（仅射手） | 敌方实际扣血后调用；客户端仅本地 2D 播放 `HitConfirmSound` 与 HUD 标记，不改权威状态 |
 | F05-05 | `Server_Reload`、权威计时与弹药转移、拥有者换弹 HUD | 已实现，离开 `InProgress` 时主动中断；死亡触发待 F06-03 |
 
 约束：
@@ -201,6 +205,13 @@
 | `bDamagedEnemy` | `bool` | 本发使敌方角色实际损失生命时为真 |
 
 已连线的相关客户端消费本次枪声事件；Dedicated Server 不播放。不存在持久快照或迟加入补发。
+
+#### `Client_NotifyHitConfirmed`（可靠 Client RPC，定义于 `ABattleCharacter`）
+
+- 无参数；由服务器在 `PerformAuthoritativeShot` 确认命中敌方且实际扣血（`HealthRemoved > 0`）后调用，仅发送给射手拥有者客户端。
+- 客户端实现必须检查 `IsLocallyControlled()` 与 `NM_DedicatedServer`；无 Pawn、非本地控制器或当前 Pawn 不是射手时不播放。
+- 只触发本地 2D 音效 `HitConfirmSound` 与 HUD 命中标记，不修改生命、弹药、比分等权威状态；不向受害者或其他客户端广播。
+- 去重与时效：每个成功击中敌方并实际扣血的一次权威射击调用一次；不缓存快照，迟加入、断线或切图不补发。
 
 #### 调试命令（仅非 Shipping 构建）
 
@@ -293,8 +304,8 @@
 
 ### 8.1 实现状态
 
-- 已实现：服务器权威射线、命中解析、`FBattleShotResult` 参数准备、诊断日志。
-- 命中有效战斗角色时，在服务器调用该角色的 F06 伤害入口，由 F06 做友军与保护过滤。距离衰减、部位倍率和拥有者命中确认待接入。
+- 已实现：服务器权威射线、命中解析、`FBattleShotResult` 参数准备、诊断日志；命中有效战斗角色时调用该角色的 F06 伤害入口，由 F06 做友军与保护过滤；命中确认经 `Client_NotifyHitConfirmed` 仅通知射手本地。
+- 距离衰减、部位倍率待接入；命中确认已接入，待 PIE 验证。
 
 ### 8.2 射线参数
 
@@ -344,7 +355,7 @@
 
 ### 8.6 反馈
 
-`Multicast_FireEffect` 在权威伤害结算后选择[枪声](BattleAudio.md#开火)。拥有者第一人称开火动画沿用本地输入流程。远端开火动画和枪口特效待接入，命中指示仍见[战斗 HUD](BattleHUD.md#11-f09-03-正式-battle-反馈)。
+`Multicast_FireEffect` 在权威伤害结算后选择[枪声](BattleAudio.md#开火)。命中敌方且实际扣血时，服务器经可靠 `Client_NotifyHitConfirmed` 只通知射手本地播放 `HitConfirmSound` 并显示 HUD 命中标记；受害者和其他客户端不接收。拥有者第一人称开火动画沿用本地输入流程。远端开火动画和枪口特效待接入，命中指示细节见[战斗 HUD](BattleHUD.md#11-f09-03-正式-battle-反馈)。
 
 ## 9. F05-05 换弹与中断
 
@@ -543,6 +554,7 @@ M1／S3 阶段规则由 C++ 实现。Lua 规则接入点（开火、换弹、伤
 | 2026-12-06 | 死亡断换弹：`HandleDeath` 中断换弹；`Server_Reload` 第 2 步与 `Input_Reload` 增加 `bIsAlive` 校验 | 换弹校验链新增存活前置检查；死亡后 RPC 与输入均以 `Dead` 拒绝或忽略 | 待编译与 PIE 验证 |
 | 2026-12-06 | 新增客户端换弹输入：`ReloadAction` 字段、`SetupPlayerInputComponent` 绑定、`Input_Reload` 生成递增 `ReloadRequestId` | 新增 `ABattleCharacter::ReloadAction`、`Input_Reload`、`LocalReloadRequestIdCounter`；需在编辑器创建 `/Game/Input/Actions/IA_Reload` 并在 IMC 映射到 `R` | 待编译与 PIE 验证（需先创建资产与映射） |
 | 2026-11-15 | 新增 F05-04 服务器权威射线与命中解析：`GetServerShotOrigin`／`GetServerShotDirection`、`ECC_Visibility` 单线检测、`FBattleShotResult` 参数准备、F06 伤害提交占位；`FBattleShotResult` 定义于 `BattleTypes.h` | 新增 `FBattleShotResult`（跨 F05／F06 契约，未复制）；`ABattleCharacter` 新增两个 protected 查询函数；`PerformAuthoritativeShot` 由空实现变为射线实现；RPC 签名与校验链不变 | C++ 编译与仓库文本检查待执行；命中日志待验证 |
+| 2026-12-24 | 接入命中确认 `Client_NotifyHitConfirmed` 与服务端实际扣血判定；命中反馈文档补充 RPC 契约 | 新增 `ABattleCharacter::Client_NotifyHitConfirmed`（Reliable Client RPC，仅射手）；`PerformAuthoritativeShot` 在敌方实际扣血后调用；`ABattleCharacter` 本地 2D 播放音效，`ABattlePlayerController::UpdateBattleHUDHitConfirmed()` 仅刷新 HUD | 待编译与双端 PIE 验证 |
 | 2026-11-15 | 新增 F05-05 换弹与中断：`Server_Reload` 可靠 RPC、10 项校验链、TimerManager 计时、换满为止的弹药转移、`InterruptReload`、`Multicast_ReloadEffect`、`BattleTestReload` 调试命令；`ConsumeAmmo` 增加换弹期防御 | 新增 `Server_Reload`／`Multicast_ReloadEffect`／`Server_Reload_Validate`／`InterruptReload`；组件新增 `BeginReload`／`CompleteReload`／`CancelReload`／`RecordAcceptedReload`／`GetLastAcceptedReloadId`；拒绝原因码追加三项；开火链未改动 | C++ 编译与仓库文本检查待执行；换弹与中断待 `BattleTestReload` 验证 |
 | 2026-11-24 | F04-04 在开火校验链第 11 步新增冲刺互斥（射速后、去重前），拒绝码 `Sprinting`；校验链由 13 项扩为 14 项 | 新增拒绝原因 `Sprinting`；开火链新增一步，其余顺序不变；冲刺契约见 [CharacterMovement.md](CharacterMovement.md) | C++ 编译与仓库文本检查待执行；冲刺中开火拒绝待验证 |
 | 2026-11-28 | M2 阶段清理：阶段离开 `InProgress` 时主动中断换弹；补文档说明开火与换弹在非 `InProgress` 阶段均以 `PhaseDenied` 拒绝 | 换弹中断新增触发源 `PhaseExit`；既有 RPC 签名与校验顺序不变 | C++ 编译与仓库文本检查待执行；阶段拒绝与中断待 `BattleTestPhase` 验证 |

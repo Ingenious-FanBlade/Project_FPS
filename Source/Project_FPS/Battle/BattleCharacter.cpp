@@ -166,6 +166,7 @@ void ABattleCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out
 
 void ABattleCharacter::OnRep_CurrentHealth()
 {
+	HandleClientHealthChanged(CurrentHealth);
 	RefreshLocalDeathState();
 	OnCurrentHealthChanged.Broadcast();
 }
@@ -246,9 +247,38 @@ float ABattleCharacter::ApplyDamageEntry(const FBattleShotResult& ShotResult)
 	// Listen Server 本地角色不会收到自己的 RepNotify。
 	if (CurrentHealth != PreviousHealth)
 	{
+		if (IsLocallyControlled() && (GetController() && GetController()->GetPawn() == this))
+		{
+			PlayDamagedSoundIfNeeded(PreviousHealth, CurrentHealth);
+		}
 		OnCurrentHealthChanged.Broadcast();
 	}
 	return HealthRemoved;
+}
+
+void ABattleCharacter::PlayDamagedSoundIfNeeded(float PreviousHealth, float NewHealth)
+{
+	// 仅在拥有者本地、非 Dedicated Server 时播放受击音，且必须是生命值实际下降。
+	if (IsNetMode(NM_DedicatedServer) || !IsLocallyControlled() || !DamagedSound
+		|| !(GetController() && GetController()->GetPawn() == this))
+	{
+		return;
+	}
+	if (PreviousHealth <= NewHealth || NewHealth < 0.0f)
+	{
+		return;
+	}
+	UGameplayStatics::PlaySound2D(this, DamagedSound, 1.0f);
+}
+
+void ABattleCharacter::HandleClientHealthChanged(float NewHealth)
+{
+	// 非权威端只在拥有者本地播放；首帧快照只记录不播放。
+	if (!HasAuthority() && IsLocallyControlled() && LastLocalHealthValue >= 0.0f)
+	{
+		PlayDamagedSoundIfNeeded(LastLocalHealthValue, NewHealth);
+	}
+	LastLocalHealthValue = NewHealth;
 }
 
 FDamageDecision ABattleCharacter::DecideDamage_Implementation(const FBattleShotResult& ShotResult) {
@@ -1073,7 +1103,29 @@ bool ABattleCharacter::PerformAuthoritativeShot(int32 ShotId, const FVector& Vie
 
 	const bool bEnemy = ShooterTeam != 0 && VictimTeam != 0 && ShooterTeam != VictimTeam;
 	const float HealthRemoved = HitCharacter->ApplyDamageEntry(Result);
-	return bEnemy && HealthRemoved > 0.0f;
+	const bool bDamagedEnemy = bEnemy && HealthRemoved > 0.0f;
+	if (bDamagedEnemy)
+	{
+		// 命中确认只在射手本地客户端播放，受害者与其他客户端不接收。
+		Client_NotifyHitConfirmed();
+	}
+	return bDamagedEnemy;
+}
+
+void ABattleCharacter::Client_NotifyHitConfirmed_Implementation()
+{
+	if (!IsLocallyControlled() || IsNetMode(NM_DedicatedServer))
+	{
+		return;
+	}
+	if (HitConfirmSound)
+	{
+		UGameplayStatics::PlaySound2D(this, HitConfirmSound, 1.0f);
+	}
+	if (ABattlePlayerController* BattlePC = Cast<ABattlePlayerController>(GetController()))
+	{
+		BattlePC->UpdateBattleHUDHitConfirmed();
+	}
 }
 
 //~End F05-03
@@ -1323,9 +1375,64 @@ void ABattleCharacter::InterruptReload(const FString& Reason)
 
 void ABattleCharacter::Multicast_ReloadEffect_Implementation(int32 ReloadRequestId, bool bStarted, double ServerStartTime)
 {
-	// TODO(F05-02): 播放换弹动画与音效，按 ReloadRequestId 去重；进度用 ServerStartTime 与数据资产时长插值。
+	// F05-05：按事件类型分别用独立的请求编号去重，同一 ReloadRequestId 的开始与结束音互不抑制。
+	if (!IsNetMode(NM_DedicatedServer))
+	{
+		USoundBase* Sound = nullptr;
+		if (bStarted)
+		{
+			Sound = GetWeaponDefinition() ? GetWeaponDefinition()->ReloadStartSound.Get() : nullptr;
+			if (ReloadRequestId != LastReloadStartSoundRequestId)
+			{
+				LastReloadStartSoundRequestId = ReloadRequestId;
+				if (Sound)
+				{
+					PlayBattleSound(Sound, GetActorLocation(), 0.8f, 1.0f);
+				}
+			}
+		}
+		else
+		{
+			Sound = GetWeaponDefinition() ? GetWeaponDefinition()->ReloadEndSound.Get() : nullptr;
+			if (ReloadRequestId != LastReloadEndSoundRequestId)
+			{
+				LastReloadEndSoundRequestId = ReloadRequestId;
+				if (Sound)
+				{
+					PlayBattleSound(Sound, GetActorLocation(), 0.8f, 1.0f);
+				}
+			}
+		}
+	}
+	// F05-02 待接入换弹动画；进度用 ServerStartTime 与数据资产时长插值。
 	UE_LOG(LogTemp, Warning, TEXT("%s: reload effect RequestId=%d started=%s startTime=%.2f"),
 		*GetName(), ReloadRequestId, bStarted ? TEXT("true") : TEXT("false"), ServerStartTime);
+}
+
+void ABattleCharacter::PlayDryFireSound()
+{
+	// 纯本地表现：不广播，服务器不播放。仅拥有者本地且未处于播放冷却时触发。
+	UWorld* World = GetWorld();
+	if (IsNetMode(NM_DedicatedServer) || !IsLocallyControlled() || !World)
+	{
+		return;
+	}
+
+	const double Now = World->GetTimeSeconds();
+	if (LastDryFireSoundTime >= 0.0 && Now - LastDryFireSoundTime < 0.15)
+	{
+		return;
+	}
+
+	const UBattleWeaponDefinition* Definition = GetWeaponDefinition();
+	USoundBase* Sound = Definition ? Definition->DryFireSound.Get() : nullptr;
+	if (!Sound)
+	{
+		return;
+	}
+
+	LastDryFireSoundTime = Now;
+	UGameplayStatics::PlaySound2D(this, Sound, 1.0f);
 }
 
 //~End F05-05
@@ -1890,8 +1997,13 @@ bool ABattleCharacter::DebugKillSelf()
 	UE_LOG(LogTemp, Warning, TEXT("DebugKillSelf: %s forced to 0 HP (was %.1f)."), *GetName(), CurrentHealth);
 
 	// 与 ApplyDamageEntry 的死亡路径保持一致：先归零生命与存活位，再进入死亡处理。
+	const float PreviousHealth = CurrentHealth;
 	CurrentHealth = 0.0f;
 	bIsAlive = false;
+	if (IsLocallyControlled() && (GetController() && GetController()->GetPawn() == this))
+	{
+		PlayDamagedSoundIfNeeded(PreviousHealth, CurrentHealth);
+	}
 	OnCurrentHealthChanged.Broadcast();
 
 	HandleDeath();

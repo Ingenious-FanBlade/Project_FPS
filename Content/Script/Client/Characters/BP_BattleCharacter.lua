@@ -13,6 +13,7 @@ local Gameplay = UE.UGameplayStatics
 local Math = UE.UKismetMathLibrary
 local System = UE.UKismetSystemLibrary
 local FireKeyName = "LeftMouseButton"
+local DryFireRequestCooldown = 0.15
 
 local function getLifeIndex(self)
     local lifeId = self.LifeId
@@ -42,14 +43,31 @@ local function getCombatContext(self)
 end
 
 local function tryFire(self, roundId, now)
+    local weapon, definition, anim = getCombatContext(self)
+    if not weapon or self:IsSprinting() then
+        return
+    end
+
+    if weapon:GetMagazineAmmo() <= 0 then
+        -- 空枪：本地立即播放干火音（C++ 负责 0.15s 冷却），开火请求同样限速 0.15s，
+        -- 仍由服务器按 NoAmmo 拒绝。
+        self:PlayDryFireSound()
+        if now >= (self.NextEmptyFireRequestTime or 0) then
+            self.NextEmptyFireRequestTime = now + DryFireRequestCooldown
+            local origin = self.FirstPersonCameraComponent:K2_GetComponentLocation()
+            local direction = Math.GetForwardVector(self:GetBaseAimRotation())
+            self:Server_Fire(
+                roundId, getLifeIndex(self), (self.LocalShotId or 0) + 1,
+                Math.MakeVector_NetQuantize(origin.X, origin.Y, origin.Z),
+                Math.MakeVector_NetQuantizeNormal(direction.X, direction.Y, direction.Z))
+        end
+        return
+    end
+
     if now < (self.NextFireTime or 0) then
         return
     end
 
-    local weapon, definition, anim = getCombatContext(self)
-    if not weapon or weapon:GetMagazineAmmo() <= 0 or self:IsSprinting() then
-        return
-    end
     self.NextFireTime = now + definition.FireInterval
     self.LocalShotId = (self.LocalShotId or 0) + 1
 

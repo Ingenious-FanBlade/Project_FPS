@@ -71,6 +71,18 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Battle Weapon|Audio")
 	TObjectPtr<USoundBase> HeavyShotSound;
 
+	/** 换弹开始音效（F05-05）。为空时静默。 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Battle Weapon|Audio")
+	TObjectPtr<USoundBase> ReloadStartSound;
+
+	/** 换弹结束／中断音效（F05-05）。为空时静默。 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Battle Weapon|Audio")
+	TObjectPtr<USoundBase> ReloadEndSound;
+
+	/** 空枪干火音效（F05-03，仅拥有者本地播放）。为空时静默。 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Battle Weapon|Audio")
+	TObjectPtr<USoundBase> DryFireSound;
+
 	/** 要生成的武器 Actor 类，通常指向模板武器蓝图（如 BP_ShooterWeapon_Rifle）。仅服务器在装备时加载。 */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Battle Weapon|Presentation")
 	TSoftClassPtr<AShooterWeapon> WeaponClass;

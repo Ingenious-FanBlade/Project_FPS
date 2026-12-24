@@ -110,6 +110,14 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Battle|Audio")
 	TObjectPtr<USoundBase> DeathMoanSound;
 
+	/** 受击音效（F06-01），仅拥有者本地 2D 播放。为空时静默。 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Battle|Audio")
+	TObjectPtr<USoundBase> DamagedSound;
+
+	/** 命中确认音效（F05-04），仅在射手本地客户端播放。为空时静默。 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Battle|Audio")
+	TObjectPtr<USoundBase> HitConfirmSound;
+
 	/** 武器组件：持有当前武器与权威弹药。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle|Weapon")
 	TObjectPtr<UBattleWeaponComponent> WeaponComponent;
@@ -390,6 +398,10 @@ public:
 	void Multicast_FireEffect(int32 RoundId, int32 LifeIndex, int32 ShotId,
 		FVector_NetQuantize MuzzleLocation, bool bDamagedEnemy);
 
+	/** 仅在射手本地客户端触发的命中确认，不向受害者或其他客户端广播。 */
+	UFUNCTION(Client, Reliable)
+	void Client_NotifyHitConfirmed();
+
 	//~End F05-03
 
 protected:
@@ -441,6 +453,15 @@ private:
 	void PlayBattleSound(USoundBase* Sound, const FVector& Location, float OwnerVolume, float RemoteVolume) const;
 	void UpdateFootstepAudio();
 
+	/** 受击音：仅在拥有者本地 2D 播放。PreviousHealth > NewHealth 时才触发。 */
+	void PlayDamagedSoundIfNeeded(float PreviousHealth, float NewHealth);
+	/** 非权威（客户端）路径：记录上次生命值并判断下降后播放受击音。 */
+	void HandleClientHealthChanged(float NewHealth);
+
+	/** 本地弹匣为空时播放干火音，带 0.15 秒本地冷却。 */
+	UFUNCTION(BlueprintCallable, Category = "Battle|Audio")
+	void PlayDryFireSound();
+
 	UPROPERTY()
 	TObjectPtr<USoundAttenuation> BattleAudioAttenuation;
 
@@ -450,6 +471,10 @@ private:
 	int32 LastAudibleShotId = -1;
 	int32 DeathAudioSequence = 0;
 	int32 LastAudibleDeathSequence = 0;
+	int32 LastReloadStartSoundRequestId = INDEX_NONE;
+	int32 LastReloadEndSoundRequestId = INDEX_NONE;
+	float LastLocalHealthValue = -1.0f;
+	double LastDryFireSoundTime = -1.0;
 	bool bLeftFootLifted = false;
 	bool bRightFootLifted = false;
 
