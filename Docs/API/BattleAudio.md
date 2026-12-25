@@ -5,6 +5,9 @@
 | 配置字段 | 编辑器位置 | 默认 Sound Wave |
 | --- | --- | --- |
 | `FootstepSound` | 角色类默认值 → Battle → Audio | `/Game/Battle/Audio/footstep_normal` |
+| `SprintFootstepSound` | 角色类默认值 → Battle → Audio | 未导入（待资产赋值；为空时回退 `FootstepSound` 并略提高音量） |
+| `JumpSound` | 角色类默认值 → Battle → Audio | 未导入（待资产赋值；为空时静默） |
+| `LandSound` | 角色类默认值 → Battle → Audio | 未导入（待资产赋值；为空时静默） |
 | `DeathMoanSound` | 角色类默认值 → Battle → Audio | `/Game/Battle/Audio/dyingmoan_male` |
 | `DamagedSound` | 角色类默认值 → Battle → Audio | 未导入（待资产赋值） |
 | `HitConfirmSound` | 角色类默认值 → Battle → Audio | 未导入（待资产赋值） |
@@ -14,7 +17,7 @@
 | `ReloadEndSound` | DA_Rifle → Battle Weapon → Audio | 未导入（待资产赋值） |
 | `DryFireSound` | DA_Rifle → Battle Weapon → Audio | 未导入（待资产赋值） |
 
-字段接受可空的 `USoundBase` 引用。每条素材只保留一份 Sound Wave，由拥有者和远端共同使用。拥有者从自己脚下听脚步，枪声与呻吟使用近身音量。远端使用世界位置和 3D 衰减，内半径默认 250 cm，衰减距离 1600 cm。专用服务器只结算和发送事件。
+字段接受可空的 `USoundBase` 引用，为空时静默。每条素材只保留一份 Sound Wave，由拥有者和远端共同使用。拥有者本地 2D 播放，远端使用世界位置和 3D 衰减，内半径默认 250 cm，衰减距离 1600 cm。专用服务器只结算和发送事件。
 
 ## 换弹（F05-05）
 
@@ -37,13 +40,20 @@
 
 ## 未实现项
 
-- 跳跃、落地、换弹中途等其余音效未实现。F07 可破坏、F10 环境音等仍需后续接入。
+- 换弹中途音效未实现。F07 可破坏、F10 环境音等仍需后续接入。
 - 远端（第三人称）换弹动画与进度插值属 F05-02，尚未接入。
 
 ## 脚步
 
 - 每个客户端在正式身体网格完成骨骼姿势后取样。移动混合动画的足部抬起、落回形成一次播放边沿，发声位置取对应的 `foot_l` 或 `foot_r`。第一人称的 `OwnerNoSee` 保留，通过 `AlwaysTickPoseAndRefreshBones` 让隐藏及离屏身体继续更新。
 - 只在允许移动的比赛阶段、存活、地面移动且水平速度至少 25 cm/s 时取样。停下、腾空、死亡后清除抬脚标记。拥有者和模拟代理共用同一入口，无脚步 RPC。Pawn 销毁时解除骨骼回调。
+- 脚步声经 `PlayBattleSound` 播放：拥有者本地 2D，远端 3D 衰减；只排除 `NM_DedicatedServer`，Listen Server 主机作为本地拥有者播放。`FootstepSound` 为空时不取样；`SprintFootstepSound` 为空但 `JumpSound` 或 `LandSound` 非空时仍注册骨骼回调。
+- 冲刺时（`bIsSprinting`，本地拥有者另含本帧预测 `bLocalSprintPredicted`）优先播放 `SprintFootstepSound`；为空时回退 `FootstepSound` 并略提高音量（本地 `0.55→0.65`、远端 `0.70→0.85`）区分冲刺，不新增 RPC。
+
+## 跳跃与落地
+
+- 在 `UpdateFootstepAudio` 中用 `IsFalling` 边沿检测统一覆盖本地拥有者和远端模拟代理，不新增 RPC。由地面进入腾空播放 `JumpSound`，由腾空恢复落地播放 `LandSound`，位置取 `GetActorLocation()`。本地拥有者经 `PlayBattleSound` 本地 2D（起跳音量 0.55，落地 0.6），远端 3D 衰减（起跳 0.7，落地 0.75）。字段为空时静默。
+- 死亡、比赛阶段不允许移动／攻击或 GameState 不可用时不播放且同步清空腾空边沿状态；不延迟补播。骨骼回调注册条件为 `!NM_DedicatedServer && (FootstepSound || JumpSound || LandSound)`，Dedicated Server 不注册不播放，Listen Server 主机作为本地拥有者播放本地 2D。
 
 ## 开火
 
@@ -63,3 +73,4 @@
   - 实机待验证：用正式 `Lvl_FirstPerson` 双客户端 PIE 检查行走、冲刺、停走、起跳、双端听感和方向。枪声覆盖打墙、保护期、友军、实际扣血、致死、连发和拒绝开火；空弹按住左键时请求限速 0.15 秒。死亡覆盖销毁、重生再次死亡、迟加入和换轮。
 - 联调日志可用 `Log LogProject_FPS VeryVerbose` 查看脚步位置，以及枪声的 `Round/Life/Shot/Heavy` 和呻吟的 `Round/Life/Sequence`。
 - 本次音频 P0 新增的换弹开始/结束、受击、命中确认、干火音效：代码已接入，**未执行编译与 PIE 验证**。待验证项：双客户端 PIE 检查换弹开始/结束音、同一 `ReloadRequestId` 开始音不抑制结束音、中断/死亡时结束音只播一次；非拥有者客户端不播受击音与干火音；干火 0.15 秒冷却且仍被服务器 `NoAmmo` 拒绝；Listen Server 主机能听到自己的换弹/受击/干火音；Dedicated Server 不播放；命中确认音只在射手本地触发；五份新 Sound Wave 在 `DA_Rifle` / `BP_BattleCharacter` 赋值后重新打开确认已保存并随资产复制。
+- 本次音频 P1 新增 `SprintFootstepSound`、`JumpSound`、`LandSound` 与 `IsFalling` 边沿检测：代码已接入，**未执行编译与 PIE 验证**。待验证项：行走（本地 2D／远端 3D 分流）与冲刺（有素材用素材、无素材提高音量）听感；起跳与落地各只触发一次且不重复；本地拥有者起跳响应是否即时；非拥有者不播本地 2D；Listen Server 主机可听本地 2D；Dedicated Server 不注册不播放；空值静默且行为不回归；三份新 Sound Wave 赋值保存。

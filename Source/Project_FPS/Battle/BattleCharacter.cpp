@@ -92,7 +92,7 @@ void ABattleCharacter::BeginPlay()
 {
 	Super::BeginPlay();
 
-	if (!IsNetMode(NM_DedicatedServer) && FootstepSound)
+	if (!IsNetMode(NM_DedicatedServer) && (FootstepSound || JumpSound || LandSound))
 	{
 		USkeletalMeshComponent* BodyMesh = GetMesh();
 		// OwnerNoSee hides the mesh from the first-person camera, so visibility must not gate foot poses.
@@ -908,7 +908,7 @@ bool ABattleCharacter::IsCurrentAudioEvent(int32 RoundId, int32 LifeIndex) const
 		&& (!IsLocallyControlled() || (GetController() && GetController()->GetPawn() == this));
 }
 
-void ABattleCharacter::PlayBattleSound(USoundBase* Sound, const FVector& Location, float OwnerVolume, float RemoteVolume) const
+void ABattleCharacter::PlayBattleSound(const USoundBase* Sound, const FVector& Location, float OwnerVolume, float RemoteVolume) const
 {
 	if (!Sound)
 	{
@@ -917,12 +917,12 @@ void ABattleCharacter::PlayBattleSound(USoundBase* Sound, const FVector& Locatio
 
 	if (IsLocallyControlled() && OwnerVolume > 0.0f)
 	{
-		UGameplayStatics::PlaySound2D(this, Sound, OwnerVolume);
+		UGameplayStatics::PlaySound2D(this, const_cast<USoundBase*>(Sound), OwnerVolume);
 		return;
 	}
 
 	// World sounds keep their captured position and are independent of this Pawn's lifetime.
-	UGameplayStatics::PlaySoundAtLocation(this, Sound, Location, RemoteVolume, 1.0f, 0.0f, BattleAudioAttenuation);
+	UGameplayStatics::PlaySoundAtLocation(this, const_cast<USoundBase*>(Sound), Location, RemoteVolume, 1.0f, 0.0f, BattleAudioAttenuation);
 }
 
 void ABattleCharacter::Multicast_FireEffect_Implementation(int32 RoundId, int32 LifeIndex, int32 ShotId,
@@ -965,9 +965,38 @@ void ABattleCharacter::UpdateFootstepAudio()
 {
 	const UCharacterMovementComponent* Movement = GetCharacterMovement();
 	const ABattleGameState* BattleGameState = GetWorld() ? GetWorld()->GetGameState<ABattleGameState>() : nullptr;
-	if (!FootstepSound || IsBattleDead() || !Movement->IsMovingOnGround()
-		|| Movement->Velocity.SizeSquared2D() < FMath::Square(25.0)
-		|| !BattleGameState || !PhaseAllowsMoveOrAttack(BattleGameState->GetMatchPhase()))
+	const bool bCanPlayMovementAudio = !IsBattleDead() && Movement
+		&& BattleGameState && PhaseAllowsMoveOrAttack(BattleGameState->GetMatchPhase());
+
+	// Jump and land edges follow the replicated falling state, so owner and proxies
+	// share one path without an RPC. Suppressed while dead, in a blocked phase, or
+	// before the GameState is available.
+	const bool bIsFalling = Movement && Movement->IsFalling();
+	if (bCanPlayMovementAudio)
+	{
+		if (bIsFalling && !bWasFalling)
+		{
+			const FVector Location = GetActorLocation();
+			if (JumpSound)
+			{
+				PlayBattleSound(JumpSound, Location, 0.55f, 0.7f);
+				UE_LOG(LogProject_FPS, VeryVerbose, TEXT("%s: jump at %s"), *GetName(), *Location.ToString());
+			}
+		}
+		else if (!bIsFalling && bWasFalling)
+		{
+			const FVector Location = GetActorLocation();
+			if (LandSound)
+			{
+				PlayBattleSound(LandSound, Location, 0.6f, 0.75f);
+				UE_LOG(LogProject_FPS, VeryVerbose, TEXT("%s: land at %s"), *GetName(), *Location.ToString());
+			}
+		}
+	}
+	bWasFalling = bIsFalling;
+
+	if (!FootstepSound || !bCanPlayMovementAudio || !Movement->IsMovingOnGround()
+		|| Movement->Velocity.SizeSquared2D() < FMath::Square(25.0))
 	{
 		bLeftFootLifted = false;
 		bRightFootLifted = false;
@@ -986,7 +1015,21 @@ void ABattleCharacter::UpdateFootstepAudio()
 	const FVector LeftPosition = BodyMesh->GetSocketTransform(LeftFoot, RTS_Component).GetLocation();
 	const FVector RightPosition = BodyMesh->GetSocketTransform(RightFoot, RTS_Component).GetLocation();
 	const double LeftHeight = LeftPosition.Z - RightPosition.Z;
-	const auto CheckPlant = [this, BodyMesh](const FVector& FootPosition, double RelativeHeight, bool& bLifted)
+	const bool bSprinting = bIsSprinting || (IsLocallyControlled() && bLocalSprintPredicted);
+	const USoundBase* StepSound = FootstepSound;
+	float Volume = IsLocallyControlled() ? 0.55f : 0.7f;
+	if (bSprinting)
+	{
+		if (SprintFootstepSound)
+		{
+			StepSound = SprintFootstepSound;
+		}
+		else
+		{
+			Volume += IsLocallyControlled() ? 0.1f : 0.15f;
+		}
+	}
+	const auto CheckPlant = [this, BodyMesh, StepSound, Volume](const FVector& FootPosition, double RelativeHeight, bool& bLifted)
 	{
 		if (RelativeHeight >= 6.0)
 		{
@@ -996,9 +1039,7 @@ void ABattleCharacter::UpdateFootstepAudio()
 		{
 			bLifted = false;
 			const FVector Location = BodyMesh->GetComponentTransform().TransformPosition(FootPosition);
-			const float Volume = IsLocallyControlled() ? 0.55f : 0.7f;
-			UGameplayStatics::PlaySoundAtLocation(this, FootstepSound, Location, Volume, 1.0f, 0.0f,
-				BattleAudioAttenuation);
+			PlayBattleSound(StepSound, Location, Volume, Volume);
 			UE_LOG(LogProject_FPS, VeryVerbose, TEXT("%s: footstep at %s"), *GetName(), *Location.ToString());
 		}
 	};

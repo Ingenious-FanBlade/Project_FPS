@@ -107,6 +107,18 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Battle|Audio")
 	TObjectPtr<USoundBase> FootstepSound;
 
+	/** 冲刺脚步声；为空时回退 FootstepSound 并略提高音量区分冲刺。 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Battle|Audio")
+	TObjectPtr<USoundBase> SprintFootstepSound;
+
+	/** 起跳音效；为空时静默。 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Battle|Audio")
+	TObjectPtr<USoundBase> JumpSound;
+
+	/** 落地音效；为空时静默。 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Battle|Audio")
+	TObjectPtr<USoundBase> LandSound;
+
 	UPROPERTY(EditDefaultsOnly, Category = "Battle|Audio")
 	TObjectPtr<USoundBase> DeathMoanSound;
 
@@ -450,7 +462,7 @@ private:
 		FVector_NetQuantize DeathLocation);
 
 	bool IsCurrentAudioEvent(int32 RoundId, int32 LifeIndex) const;
-	void PlayBattleSound(USoundBase* Sound, const FVector& Location, float OwnerVolume, float RemoteVolume) const;
+	void PlayBattleSound(const USoundBase* Sound, const FVector& Location, float OwnerVolume, float RemoteVolume) const;
 	void UpdateFootstepAudio();
 
 	/** 受击音：仅在拥有者本地 2D 播放。PreviousHealth > NewHealth 时才触发。 */
@@ -477,6 +489,7 @@ private:
 	double LastDryFireSoundTime = -1.0;
 	bool bLeftFootLifted = false;
 	bool bRightFootLifted = false;
+	bool bWasFalling = false;
 
 protected:
 
