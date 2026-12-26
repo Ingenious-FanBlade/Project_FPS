@@ -343,6 +343,14 @@ void ABattleCharacter::BeginSpawnProtection()
 
 	UE_LOG(LogTemp, Warning, TEXT("[F06] %s spawn protection begins (%.2fs)."),
 		*GetName(), SpawnProtectionDuration);
+
+	// F06-05：把保护截止同步到拥有者 Controller 快照，驱动 HUD 提示
+	if (ABattlePlayerController* BattleController = Cast<ABattlePlayerController>(GetController()))
+	{
+		const ABattleGameState* BattleGameState = GetWorld() ? GetWorld()->GetGameState<ABattleGameState>() : nullptr;
+		const int32 RoundId = BattleGameState ? BattleGameState->GetRoundIdentity().RoundId : 0;
+		BattleController->SetProtectionSnapshot(RoundId, this, LifeId.LifeIndex, SpawnProtectionEndTime);
+	}
 }
 
 void ABattleCharacter::EndSpawnProtection(const FString& Reason)
@@ -361,6 +369,11 @@ void ABattleCharacter::EndSpawnProtection(const FString& Reason)
 
 	UE_LOG(LogTemp, Warning, TEXT("[F06] %s spawn protection ended: %s."),
 		*GetName(), *Reason);
+
+	if (ABattlePlayerController* BattleController = Cast<ABattlePlayerController>(GetController()))
+	{
+		BattleController->ClearProtectionSnapshot(Reason);
+	}
 }
 
 void ABattleCharacter::HandleDeath()
@@ -387,6 +400,9 @@ void ABattleCharacter::HandleDeath()
 
 	// 3. 停止角色能力
 	DisableCharacterOnDeath();
+
+	// F06-05：阵亡清除重生保护
+	EndSpawnProtection(TEXT("Death"));
 
 	// 4. 中断换弹（保留 F05-05 的原子性约束）
 	InterruptReload(TEXT("Death"));
@@ -891,6 +907,9 @@ void ABattleCharacter::Server_Fire_Implementation(
 	WeaponComponent->RecordAcceptedShot(ShotId, ServerTime);
 
 	UE_LOG(LogTemp, Warning, TEXT("Server_Fire: Fired! Ammo: %d"), WeaponComponent->GetMagazineAmmo());
+
+	// F06-05：主动开火立即取消重生保护
+	EndSpawnProtection(TEXT("Attack"));
 
 	const AShooterWeapon* Weapon = WeaponComponent->GetCurrentWeapon();
 	USkeletalMeshComponent* WorldWeaponMesh = Weapon->GetThirdPersonMesh();

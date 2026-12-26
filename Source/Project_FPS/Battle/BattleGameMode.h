@@ -45,6 +45,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Battle|Match")
 	bool CanAttack(const ABattlePlayerState* InPlayerState) const;
 
+	/** F06-05：停止所有待执行重生并清快照；M2 比赛结束事件接入。执行端：仅服务器。 */
+	UFUNCTION(BlueprintCallable, Category = "Battle|Respawn")
+	void StopPendingRespawns(const FString& Reason);
+
 	/**
 	 * 当前阶段是否允许该玩家换弹。
 	 * 执行端：仅服务器。
@@ -114,6 +118,8 @@ protected:
 
 	/** 返回当前服务器世界时间的秒数。 */
 	double GetServerTimeSeconds() const;
+
+
 
 protected:
 

@@ -289,7 +289,7 @@ protected:
 
 public:
 
-	//~Begin F06-01 生命与伤害
+	//~Begin F06-01 生命与伤害F
 
 	/**
 	 * 统一伤害入口。
@@ -364,6 +364,14 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Battle|Health")
 	bool IsSpawnProtected() const;
 
+	/** 结束重生保护。执行端：仅服务器。供 F06-05 主动攻击取消、阵亡、阶段退出调用。 */
+	UFUNCTION(BlueprintCallable, Category = "Battle|Health")
+	void EndSpawnProtection(const FString& Reason);
+
+	/** 返回重生保护结束的服务器时间（秒）；<=0 表示未保护。 */
+	UFUNCTION(BlueprintPure, Category = "Battle|Health")
+	double GetSpawnProtectionEndTime() const { return SpawnProtectionEndTime; }
+
 protected:
 
 	/** 重生保护结束的服务器时间（秒）。<= 0 表示未设置或已失效。 */
@@ -375,9 +383,6 @@ protected:
 	 * F06-02 在角色出生时调用；F06-04 重生时复用；F06-05 负责主动攻击后取消。
 	 */
 	void BeginSpawnProtection();
-
-	/** 结束重生保护。执行端：仅服务器。供 F06-05 主动攻击取消时调用。 */
-	void EndSpawnProtection(const FString& Reason);
 
 	/** 重生保护时长（秒）。玩法设计第 5 节：1.5 秒。 */
 	UPROPERTY(EditDefaultsOnly, Category = "Battle|Health")
