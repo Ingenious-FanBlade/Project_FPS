@@ -33,6 +33,25 @@ struct FBattleRespawnSnapshot
 	double RespawnEndServerTime = 0.0;
 };
 
+/** 拥有者可见的服务器重生保护快照。空快照字段均为默认值。 */
+USTRUCT()
+struct FBattleProtectionSnapshot
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	int32 RoundId = 0;
+
+	UPROPERTY()
+	TObjectPtr<ABattleCharacter> ProtectedPawn = nullptr;
+
+	UPROPERTY()
+	int32 LifeIndex = 0;
+
+	UPROPERTY()
+	double EndServerTime = 0.0;
+};
+
 /**
  * 正式对战玩家控制器（F08-01 的连接宿主）。
  *
@@ -73,6 +92,13 @@ public:
 	/** 服务器取消或完成指定回合和 Pawn 的调度，允许在接管新 Pawn 后调用。 */
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Battle|Respawn")
 	void ClearRespawnSnapshot(int32 RoundId, ABattleCharacter* DeadPawn);
+	/** 服务器发布/更新保护截止时间。执行端：仅服务器。 */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Battle|Protection")
+	void SetProtectionSnapshot(int32 RoundId, ABattleCharacter* ProtectedPawn, int32 LifeIndex, double EndServerTime);
+
+	/** 服务器清除保护快照（主动取消、阵亡、阶段退出、切 Pawn）。执行端：仅服务器。 */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Battle|Protection")
+	void ClearProtectionSnapshot(const FString& Reason);
 
 public:
 
@@ -262,6 +288,16 @@ private:
 
 	UFUNCTION()
 	void OnRep_RespawnSnapshot();
+	
+	UPROPERTY(ReplicatedUsing = OnRep_ProtectionSnapshot)
+	FBattleProtectionSnapshot ProtectionSnapshot;
+
+	UFUNCTION()
+	void OnRep_ProtectionSnapshot();
+
+	void RefreshProtectionHUD();
+
+	FTimerHandle ProtectionHUDTimer;
 
 	UFUNCTION()
 	void RefreshRespawnHUD();

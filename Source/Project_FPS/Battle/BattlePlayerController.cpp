@@ -31,6 +31,7 @@ void ABattlePlayerController::GetLifetimeReplicatedProps(TArray<FLifetimePropert
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME_CONDITION(ABattlePlayerController, RespawnSnapshot, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ABattlePlayerController, ProtectionSnapshot, COND_OwnerOnly);
 }
 
 bool ABattlePlayerController::SetRespawnSnapshot(int32 RoundId, ABattleCharacter* DeadPawn, double RespawnEndServerTime)
@@ -74,6 +75,93 @@ void ABattlePlayerController::ClearRespawnSnapshot(int32 RoundId, ABattleCharact
 void ABattlePlayerController::OnRep_RespawnSnapshot()
 {
 	RefreshRespawnHUD();
+}
+void ABattlePlayerController::SetProtectionSnapshot(int32 RoundId, ABattleCharacter* ProtectedPawn, int32 LifeIndex, double EndServerTime)
+{
+	if (!HasAuthority() || !IsValid(ProtectedPawn) || ProtectedPawn != GetPawn()
+		|| RoundId <= 0 || LifeIndex <= 0 || !FMath::IsFinite(EndServerTime))
+	{
+		return;
+	}
+
+	const UWorld* World = GetWorld();
+	const ABattleGameState* GameState = World ? World->GetGameState<ABattleGameState>() : nullptr;
+	if (!GameState || RoundId != GameState->GetRoundIdentity().RoundId
+		|| EndServerTime <= GameState->GetServerWorldTimeSeconds())
+	{
+		return;
+	}
+
+	ProtectionSnapshot.RoundId = RoundId;
+	ProtectionSnapshot.ProtectedPawn = ProtectedPawn;
+	ProtectionSnapshot.LifeIndex = LifeIndex;
+	ProtectionSnapshot.EndServerTime = EndServerTime;
+	ForceNetUpdate();
+	RefreshProtectionHUD();
+}
+
+void ABattlePlayerController::ClearProtectionSnapshot(const FString& Reason)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	if (ProtectionSnapshot.RoundId == 0 && !ProtectionSnapshot.ProtectedPawn)
+	{
+		return;
+	}
+
+	ProtectionSnapshot = {};
+	ForceNetUpdate();
+	RefreshProtectionHUD();
+
+	UE_LOG(LogProject_FPS, Log, TEXT("%s: protection snapshot cleared (%s)."), *GetName(), *Reason);
+}
+
+void ABattlePlayerController::OnRep_ProtectionSnapshot()
+{
+	RefreshProtectionHUD();
+}
+
+void ABattlePlayerController::RefreshProtectionHUD()
+{
+	if (!IsValid(BattleHUD))
+	{
+		return;
+	}
+
+	UWorld* World = MatchPhaseWorld.Get();
+	ABattleCharacter* BattlePawn = BoundBattlePawn.Get();
+	const ABattleGameState* GameState = MatchPhaseGameState.Get();
+	const bool bIsCurrentPawn = BattlePawn && BattlePawn == GetPawn() && !BattlePawn->IsBattleDead();
+	const bool bMatches = bIsCurrentPawn && GameState
+		&& GameState->GetMatchPhase() == EBattleMatchPhase::InProgress
+		&& ProtectionSnapshot.ProtectedPawn == BattlePawn
+		&& ProtectionSnapshot.RoundId == GameState->GetRoundIdentity().RoundId
+		&& ProtectionSnapshot.LifeIndex == BattlePawn->GetLifeId().LifeIndex;
+
+	double RemainingSeconds = 0.0;
+	if (bMatches)
+	{
+		RemainingSeconds = FMath::Max(0.0, ProtectionSnapshot.EndServerTime - GameState->GetServerWorldTimeSeconds());
+	}
+
+	if (World)
+	{
+		FTimerManager& TimerManager = World->GetTimerManager();
+		if (RemainingSeconds <= 0.0)
+		{
+			TimerManager.ClearTimer(ProtectionHUDTimer);
+		}
+		else if (!TimerManager.TimerExists(ProtectionHUDTimer))
+		{
+			TimerManager.SetTimer(ProtectionHUDTimer, this, &ABattlePlayerController::RefreshProtectionHUD, 0.1f, true);
+		}
+	}
+
+	const bool bShow = bMatches && RemainingSeconds > 0.0;
+	UpdateBattleHUDProtection(bShow, static_cast<float>(RemainingSeconds));
 }
 
 bool ABattlePlayerController::IsMoveInputIgnored() const
@@ -757,6 +845,7 @@ void ABattlePlayerController::HandleMatchPhaseChanged(EBattleMatchPhase NewPhase
 	}
 	RefreshMatchPhaseHUD();
 	RefreshRespawnHUD();
+	RefreshProtectionHUD();
 }
 
 void ABattlePlayerController::HandleRoundIdentityChanged()
@@ -784,12 +873,14 @@ void ABattlePlayerController::HandleRoundIdentityChanged()
 		RefreshMatchPhaseHUD();
 		BindTeamPlayerState(GetPlayerState<ABattlePlayerState>());
 		RefreshPawnBinding();
+		RefreshProtectionHUD();
 		return;
 	}
 
 	// The identity can arrive after the current Pawn and its weapon state.
 	RefreshRespawnHUD();
 	RefreshReloadHUD();
+	RefreshProtectionHUD();
 }
 
 void ABattlePlayerController::RefreshRespawnHUD()
@@ -905,6 +996,7 @@ void ABattlePlayerController::RefreshPawnBinding()
 	RefreshHealthHUD();
 	HandleWeaponStateChanged();
 	RefreshRespawnHUD();
+	RefreshProtectionHUD();
 }
 
 void ABattlePlayerController::UnbindFromBattlePawn()
@@ -931,12 +1023,14 @@ void ABattlePlayerController::UnbindFromBattlePawn()
 	if (UWorld* World = MatchPhaseWorld.Get())
 	{
 		World->GetTimerManager().ClearTimer(RespawnHUDTimer);
+		World->GetTimerManager().ClearTimer(ProtectionHUDTimer);
 	}
 	if (IsValid(BattleHUD))
 	{
 		RefreshHealthHUD();
 		UpdateBattleHUDAmmo(0, 0);
 		ResetBattleHUDCombatFeedback();
+		UpdateBattleHUDProtection(false, 0.0f);
 	}
 }
 

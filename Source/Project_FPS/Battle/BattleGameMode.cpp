@@ -464,3 +464,8 @@ void ABattleGameMode::CancelAllRespawnSchedules(const TCHAR* Reason)
 	}
 	UE_LOG(LogTemp, Log, TEXT("[F06] All respawn schedules cancelled (%s)."), Reason);
 }
+
+void ABattleGameMode::StopPendingRespawns(const FString& Reason)
+{
+	CancelAllRespawnSchedules(*Reason);
+}
